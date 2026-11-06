@@ -101,6 +101,56 @@ impl Iterator for HuffmanDecoder<'_> {
         if self.done {
             return None;
         }
+        let byte_index = (self.bit_position / 8) as usize;
+        // Three available bytes cover every 11-bit code at every alignment.
+        // The original checked decoder handles short tails and invalid codes.
+        if let Some(bytes) = self.input.get(byte_index..).and_then(|tail| tail.get(..3)) {
+            let word =
+                u32::from(bytes[0]) | (u32::from(bytes[1]) << 8) | (u32::from(bytes[2]) << 16);
+            let key = ((word >> (self.bit_position % 8)) & 2047) as usize;
+            let (symbol, length) = SYMBOL_LOOKUP[key];
+            if length != 0 {
+                let source_bit = self.bit_position;
+                self.bit_position += u64::from(length);
+                self.code_start = source_bit;
+                if symbol == END_OF_STREAM {
+                    self.end_marker_bit = Some(source_bit);
+                    self.done = true;
+                    return None;
+                }
+                return Some(Ok(DecodedByte {
+                    value: symbol as u8,
+                    compressed_bit_offset: source_bit,
+                }));
+            }
+        }
+        self.next_slow()
+    }
+}
+
+const SYMBOL_LOOKUP: [(u16, u8); 1 << MAX_CODE_BITS] = symbol_lookup();
+
+const fn symbol_lookup() -> [(u16, u8); 1 << MAX_CODE_BITS] {
+    let mut table = [(0, 0); 1 << MAX_CODE_BITS];
+    let mut symbol = 0;
+    while symbol < CODEBOOK.len() {
+        let (code, length) = CODEBOOK[symbol];
+        let reversed = code.reverse_bits() >> (16 - length);
+        let mut suffix = 0;
+        while suffix < (1 << (MAX_CODE_BITS - length)) {
+            table[reversed as usize | (suffix << length)] = (symbol as u16, length);
+            suffix += 1;
+        }
+        symbol += 1;
+    }
+    table
+}
+
+impl HuffmanDecoder<'_> {
+    fn next_slow(&mut self) -> Option<Result<DecodedByte>> {
+        if self.done {
+            return None;
+        }
 
         let total_bits = (self.input.len() as u64).saturating_mul(8);
         while self.bit_position < total_bits {
@@ -491,35 +541,36 @@ pub(crate) fn terminate_prefix(input: &[u8], prefix_bits: u64) -> Result<Vec<u8>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn encode(values: &[u8], include_end: bool) -> Vec<u8> {
-        let mut output = Vec::new();
-        let mut current = 0_u8;
-        let mut used = 0_u8;
-        let symbols = values
-            .iter()
-            .map(|value| usize::from(*value))
-            .chain(include_end.then_some(usize::from(END_OF_STREAM)));
-        for symbol in symbols {
-            let (code, length) = CODEBOOK[symbol];
-            for shift in (0..length).rev() {
-                let bit = ((code >> shift) & 1) as u8;
-                current |= bit << used;
-                used += 1;
-                if used == 8 {
-                    output.push(current);
-                    current = 0;
-                    used = 0;
-                }
+pub(crate) fn encode(values: &[u8], include_end: bool) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut current = 0_u8;
+    let mut used = 0_u8;
+    let symbols = values
+        .iter()
+        .map(|value| usize::from(*value))
+        .chain(include_end.then_some(usize::from(END_OF_STREAM)));
+    for symbol in symbols {
+        let (code, length) = CODEBOOK[symbol];
+        for shift in (0..length).rev() {
+            let bit = ((code >> shift) & 1) as u8;
+            current |= bit << used;
+            used += 1;
+            if used == 8 {
+                output.push(current);
+                current = 0;
+                used = 0;
             }
         }
-        if used != 0 {
-            output.push(current);
-        }
-        output
     }
+    if used != 0 {
+        output.push(current);
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn all_byte_symbols_round_trip() {
@@ -563,5 +614,47 @@ mod tests {
             decode_body(&encoded, 80, true, 8),
             Err(HootError::DecodedSizeLimit { limit: 8, .. })
         ));
+    }
+    fn compare_decoders(input: &[u8], strict: bool) {
+        let mut fast = HuffmanDecoder::new(input, 80, strict);
+        let mut reference = HuffmanDecoder::new(input, 80, strict);
+        loop {
+            let actual = fast.next();
+            let expected = reference.next_slow();
+            assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
+            assert_eq!(
+                fast.complete_bit_position(),
+                reference.complete_bit_position()
+            );
+            assert_eq!(fast.partial_code_bits(), reference.partial_code_bits());
+            assert_eq!(fast.end_marker_bit(), reference.end_marker_bit());
+            assert_eq!(fast.is_truncated(), reference.is_truncated());
+            if actual.is_none() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_matches_reference_at_every_prefix_and_alignment() {
+        for prefix in 0..=u16::MAX {
+            let bytes = [prefix as u8, (prefix >> 8) as u8, 0x59, 0xa6];
+            for strict in [false, true] {
+                compare_decoders(&bytes, strict);
+            }
+        }
+        let encoded = encode(&(0..=255).collect::<Vec<_>>(), true);
+        for cut in 0..=encoded.len() {
+            for strict in [false, true] {
+                compare_decoders(&encoded[..cut], strict);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn lookup_matches_reference_on_arbitrary_bodies(input in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..512), strict in proptest::prelude::any::<bool>()) {
+            compare_decoders(&input, strict);
+        }
     }
 }

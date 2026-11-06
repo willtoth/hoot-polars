@@ -66,18 +66,111 @@ impl RawFrame {
     }
 }
 
-/// Streaming, allocation-bounded iterator over framed records.
+// Internal records own their at-most-64-byte payloads without heap allocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InlinePayload {
+    bytes: [u8; 64],
+    len: usize,
+}
+impl InlinePayload {
+    fn zeroed(len: usize) -> Self {
+        Self {
+            bytes: [0; 64],
+            len,
+        }
+    }
+}
+impl std::ops::Deref for InlinePayload {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+#[cfg(test)]
+impl From<Vec<u8>> for InlinePayload {
+    fn from(value: Vec<u8>) -> Self {
+        assert!(value.len() <= 64);
+        let mut result = Self::zeroed(value.len());
+        result.bytes[..value.len()].copy_from_slice(&value);
+        result
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InlineFrame {
+    pub decoded_offset: u64,
+    pub compressed_byte_offset: u64,
+    pub compressed_bit: u8,
+    pub header: u32,
+    pub arbitration_id: u32,
+    pub record_class: u8,
+    /// Timestamp as stored in the frame, before the verified one-microsecond
+    /// export adjustment.
+    pub encoded_timestamp_us: u64,
+    /// Normalized timestamp (`encoded_timestamp_us + 1`).
+    pub timestamp_us: i64,
+    pub dlc: u8,
+    pub dlc_flags: u8,
+    /// Entropy-decoded byte-wise modular delta stored in the file.
+    pub payload_delta: InlinePayload,
+    /// Reconstructed frame payload after adding `payload_delta` to the
+    /// previous payload for the same 32-bit header, independently per byte.
+    pub payload: InlinePayload,
+}
+impl From<InlineFrame> for RawFrame {
+    fn from(frame: InlineFrame) -> Self {
+        Self {
+            decoded_offset: frame.decoded_offset,
+            compressed_byte_offset: frame.compressed_byte_offset,
+            compressed_bit: frame.compressed_bit,
+            header: frame.header,
+            arbitration_id: frame.arbitration_id,
+            record_class: frame.record_class,
+            encoded_timestamp_us: frame.encoded_timestamp_us,
+            timestamp_us: frame.timestamp_us,
+            dlc: frame.dlc,
+            dlc_flags: frame.dlc_flags,
+            payload_delta: frame.payload_delta.to_vec(),
+            payload: frame.payload.to_vec(),
+        }
+    }
+}
+
+/// Public physical records retain owned vector payloads for compatibility.
 pub struct FrameIter<'a> {
+    inner: InlineFrameIter<'a>,
+}
+impl<'a> FrameIter<'a> {
+    pub fn new(body: &'a [u8], body_file_offset: u64, policy: TailPolicy) -> Self {
+        Self {
+            inner: InlineFrameIter::new(body, body_file_offset, policy),
+        }
+    }
+    pub fn tail_recovery(&self) -> Option<&TailRecovery> {
+        self.inner.tail_recovery()
+    }
+    pub fn saw_end_marker(&self) -> bool {
+        self.inner.saw_end_marker()
+    }
+}
+impl Iterator for FrameIter<'_> {
+    type Item = Result<RawFrame>;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|frame| frame.map(Into::into))
+    }
+}
+
+/// Streaming, allocation-bounded iterator over framed records.
+pub(crate) struct InlineFrameIter<'a> {
     decoder: HuffmanDecoder<'a>,
     decoded_offset: u64,
     policy: TailPolicy,
     finished: bool,
     tail_recovery: Option<TailRecovery>,
-    payload_state: HashMap<u32, Vec<u8>>,
+    payload_state: HashMap<u32, [u8; 64]>,
     body_file_offset: u64,
 }
 
-impl<'a> FrameIter<'a> {
+impl<'a> InlineFrameIter<'a> {
     pub fn new(body: &'a [u8], body_file_offset: u64, policy: TailPolicy) -> Self {
         Self {
             decoder: HuffmanDecoder::new(body, body_file_offset, policy == TailPolicy::Strict),
@@ -107,7 +200,7 @@ impl<'a> FrameIter<'a> {
         start: &DecodedByte,
         available: usize,
         needed: usize,
-    ) -> Option<Result<RawFrame>> {
+    ) -> Option<Result<InlineFrame>> {
         self.finished = true;
         let recovery = TailRecovery {
             decoded_offset: self.decoded_offset,
@@ -133,8 +226,8 @@ impl<'a> FrameIter<'a> {
     }
 }
 
-impl Iterator for FrameIter<'_> {
-    type Item = Result<RawFrame>;
+impl Iterator for InlineFrameIter<'_> {
+    type Item = Result<InlineFrame>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
@@ -184,10 +277,10 @@ impl Iterator for FrameIter<'_> {
         let dlc_byte = prefix[9];
         let dlc = dlc_byte >> 4;
         let payload_len = dlc_payload_len(dlc);
-        let mut payload_delta = Vec::with_capacity(payload_len);
+        let mut payload_delta = InlinePayload::zeroed(payload_len);
         for index in 0..payload_len {
             match self.read_byte() {
-                Some(Ok(byte)) => payload_delta.push(byte.value),
+                Some(Ok(byte)) => payload_delta.bytes[index] = byte.value,
                 Some(Err(error)) => {
                     self.finished = true;
                     return Some(Err(error));
@@ -213,17 +306,14 @@ impl Iterator for FrameIter<'_> {
                 limit: MAX_PAYLOAD_STATES,
             }));
         }
-        let previous = self
-            .payload_state
-            .entry(header)
-            .or_insert_with(|| vec![0; payload_len]);
-        if previous.len() < payload_len {
-            previous.resize(payload_len, 0);
-        }
-        for (current, delta) in previous.iter_mut().zip(&payload_delta) {
+        let previous = self.payload_state.entry(header).or_insert([0; 64]);
+        for (current, delta) in previous.iter_mut().zip(payload_delta.iter()) {
             *current = current.wrapping_add(*delta);
         }
-        let payload = previous[..payload_len].to_vec();
+        let payload = InlinePayload {
+            bytes: *previous,
+            len: payload_len,
+        };
         let encoded_timestamp_us = prefix[4..9]
             .iter()
             .enumerate()
@@ -246,7 +336,7 @@ impl Iterator for FrameIter<'_> {
             }
         };
 
-        Some(Ok(RawFrame {
+        Some(Ok(InlineFrame {
             decoded_offset: record_offset,
             compressed_byte_offset: self.body_file_offset + first.compressed_bit_offset / 8,
             compressed_bit: (first.compressed_bit_offset % 8) as u8,
@@ -331,5 +421,42 @@ mod tests {
                 "cut {cut} lacked a recovery diagnostic"
             );
         }
+    }
+    #[test]
+    fn inline_records_preserve_delta_state_across_ids_and_payload_lengths() {
+        let mut body = Vec::new();
+        let records = [
+            (7_u32, 15_u8, 1_u8),
+            (8, 8, 10),
+            (7, 1, 2),
+            (7, 15, 3),
+            (7, 0, 0),
+            (7, 15, 255),
+        ];
+        for (header, dlc, delta) in records {
+            body.extend(header.to_le_bytes());
+            body.extend([0; 5]);
+            body.push(dlc << 4);
+            body.extend(std::iter::repeat_n(delta, dlc_payload_len(dlc)));
+        }
+        let compressed = crate::huffman::encode(&body, true);
+        let inline = InlineFrameIter::new(&compressed, 80, TailPolicy::Strict)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let owned = FrameIter::new(&compressed, 80, TailPolicy::Strict)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            owned,
+            inline.into_iter().map(RawFrame::from).collect::<Vec<_>>()
+        );
+        assert_eq!(owned[0].payload, vec![1; 64]);
+        assert_eq!(owned[1].payload, vec![10; 8]);
+        assert_eq!(owned[2].payload, vec![3]);
+        assert_eq!(owned[3].payload[0], 6);
+        assert_eq!(&owned[3].payload[1..], &[4; 63]);
+        assert!(owned[4].payload.is_empty());
+        assert_eq!(owned[5].payload[0], 5);
+        assert_eq!(&owned[5].payload[1..], &[3; 63]);
     }
 }

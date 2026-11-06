@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use crate::catalog;
 use crate::error::{HootError, Result};
-use crate::framing::{FrameIter, RawFrame};
+use crate::framing::{InlineFrame as RawFrame, InlineFrameIter as FrameIter};
 use crate::header::HootHeader;
 use crate::model::{
     DecodedUpdate, FrameKey, HootSchema, SchemaReport, SignalInfo, SignalSource, SignalSupport,
@@ -122,15 +122,15 @@ fn observe_physical_frame(
         record_class: frame.record_class,
         payload_len: frame.payload.len(),
     };
-    let info = observed.entry(key).or_insert(UnsupportedFrameInfo {
+    let info = observed.entry(key).or_insert_with(|| UnsupportedFrameInfo {
         arbitration_id: frame.arbitration_id,
         record_class: frame.record_class,
         payload_len: frame.payload.len(),
         count: 0,
         first_decoded_offset: frame.decoded_offset,
         first_compressed_byte_offset: frame.compressed_byte_offset,
-        first_payload: frame.payload.clone(),
-        first_payload_delta: frame.payload_delta.clone(),
+        first_payload: frame.payload.to_vec(),
+        first_payload_delta: frame.payload_delta.to_vec(),
     });
     info.count += 1;
 }
@@ -535,8 +535,8 @@ mod tests {
             timestamp_us: 1,
             dlc: 0,
             dlc_flags: 0,
-            payload_delta: Vec::new(),
-            payload: Vec::new(),
+            payload_delta: Vec::new().into(),
+            payload: Vec::new().into(),
         }
     }
 

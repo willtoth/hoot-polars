@@ -19,7 +19,7 @@ pub use model::{
     HootSchema, PhoenixDeviceInfo, PhoenixTransport, SchemaReport, SignalInfo, SignalSource,
     SignalSupport, SignalType, SignalUpdate, SignalValue, UnsupportedFrameInfo,
 };
-pub use polars_adapter::{HootParser, NarrowBatch, PreparedHoot, infer_schema};
+pub use polars_adapter::{HootParser, NarrowBatch, PreparedHoot, PreparedProjection, infer_schema};
 pub use repair::{TailRepair, TailRepairReport, canonicalize_tail};
 
 /// Reader configuration shared by raw and semantic passes.
@@ -90,6 +90,17 @@ impl<'a> HootReader<'a> {
         )
     }
 
+    fn inline_frames(&self) -> framing::InlineFrameIter<'_> {
+        #[cfg(test)]
+        self.frame_iter_calls
+            .set(self.frame_iter_calls.get().saturating_add(1));
+        framing::InlineFrameIter::new(
+            &self.data[HEADER_LEN..],
+            HEADER_LEN as u64,
+            self.options.tail_policy,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn frame_iter_calls(&self) -> usize {
         self.frame_iter_calls.get()
@@ -97,7 +108,7 @@ impl<'a> HootReader<'a> {
 
     /// Scan signal definitions and retain exact unsupported physical IDs.
     pub fn infer_schema(&self) -> Result<SchemaReport> {
-        semantic::infer_schema(&self.header, self.frames())
+        semantic::infer_schema(&self.header, self.inline_frames())
     }
 
     /// Iterate sparse semantic updates for the supplied companion schema.
@@ -105,14 +116,14 @@ impl<'a> HootReader<'a> {
         &'b self,
         schema: &'b HootSchema,
     ) -> impl Iterator<Item = Result<SignalUpdate>> + 'b {
-        semantic::UpdateIter::new(self.frames(), schema)
+        semantic::UpdateIter::new(self.inline_frames(), schema)
     }
 
     pub(crate) fn decoded_updates<'b>(
         &'b self,
         schema: &'b HootSchema,
     ) -> impl Iterator<Item = Result<model::DecodedUpdate>> + 'b {
-        semantic::DecodedUpdateIter::new(self.frames(), schema)
+        semantic::DecodedUpdateIter::new(self.inline_frames(), schema)
     }
 }
 

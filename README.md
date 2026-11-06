@@ -31,6 +31,10 @@ let prepared = HootParser::prepare_file("robot.hoot")?;
 println!("{} supported signals", prepared.report().schema.len());
 prepared.process_batched(5_000, |_batch| Ok(()))?;
 
+// Validate a projection once and reuse its schema for subsequent scans.
+let selected = prepared.select(&["device_1_motor_voltage"])?;
+selected.process_batched(5_000, |_batch| Ok(()))?;
+
 // Device-grouped batches avoid materializing every global signal column.
 prepared.process_narrow_batched(5_000, |batch| {
     println!("{}: {} rows", batch.group, batch.frame.height());
@@ -47,6 +51,12 @@ inspect pass-one results and stream data in the second traversal without
 rediscovering the schema. `HootReader` exposes checked headers, physical
 records, schema reports, raw identifiers and offsets, and a Polars-independent
 typed update iterator.
+
+`PreparedHoot::select` returns a reusable `PreparedProjection`; `select_all`
+retains all supported columns. Repeated scans reuse schema discovery and
+selection validation. Physical decoding still visits every record to preserve
+delta state and validation. Selected output includes timestamps with updates
+to the selected signals.
 
 `PreparedHoot::process_narrow_batched` is intended for database ingestion. It
 groups Phoenix signals by device and custom signals together, and adds a
@@ -78,6 +88,7 @@ cargo run -- info robot.hoot
 cargo run -- info robot.hoot --semantic-stats
 cargo run -- schema robot.hoot
 cargo run -- convert robot.hoot robot.parquet --rows-per-batch 5000
+cargo run -- convert robot.hoot selected.parquet --signal device_1_motor_voltage
 cargo run -- repair-tail truncated.hoot repaired.hoot
 cargo run -- frames robot.hoot --arbitration-id 0x02046bc0
 ```
@@ -87,6 +98,17 @@ Use `--tail strict` to require a complete final record and entropy terminator.
 refuses to overwrite either its input or an existing output. Conversion uses a
 temporary file beside the destination and persists it only after the Parquet
 footer is complete.
+
+`--rows-per-batch` controls decoder batches; `--row-group-rows` independently
+controls Parquet groups. Both default to 50,000. Smaller decoder batches are
+coalesced into output groups, and larger batches are split. Repeat `--signal`
+to export multiple named signals. The writer retains at most one unfinished
+row group in addition to the current decoder batch.
+
+Internally, decoding uses an 11-bit Huffman lookup with checked tail handling
+and inline physical payloads. Reordering and intermediate columns store only
+present values; typed column construction adds the required nulls when a batch
+is emitted. Public physical records continue to own their vector payloads.
 
 See [compatibility](docs/compatibility.md) for the supported boundary and
 [format notes](docs/hoot-format.md) for the implemented byte layout.

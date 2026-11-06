@@ -8,7 +8,8 @@ use hoot_polars::{
     DecodeOptions, HootError, HootParser, HootReader, Result, TailPolicy, canonicalize_tail,
 };
 use memmap2::Mmap;
-use polars::io::parquet::write::{ParquetCompression, ParquetWriter};
+use polars::io::parquet::write::{BatchedWriter, ParquetCompression, ParquetWriter};
+use polars::prelude::DataFrame;
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Native CTRE Phoenix 6 HOOT decoder")]
@@ -43,6 +44,12 @@ enum Command {
         output: PathBuf,
         #[arg(long, default_value_t = 50_000)]
         rows_per_batch: usize,
+        /// Rows per Parquet row group, independent of decoder batch size.
+        #[arg(long, default_value_t = 50_000)]
+        row_group_rows: usize,
+        /// Export only these exact signal names (repeat for multiple signals).
+        #[arg(long = "signal")]
+        signals: Vec<String>,
         #[arg(long, value_enum, default_value_t = TailMode::Lenient)]
         tail: TailMode,
         /// Minimum timestamp disorder retained before emitting ordered rows.
@@ -135,6 +142,8 @@ fn run() -> Result<()> {
             input,
             output,
             rows_per_batch,
+            row_group_rows,
+            signals,
             tail,
             reorder_window_us,
             max_buffered_rows,
@@ -143,7 +152,15 @@ fn run() -> Result<()> {
             let mut options: DecodeOptions = tail.into();
             options.reorder_window_us = reorder_window_us;
             options.max_buffered_rows = max_buffered_rows;
-            convert(&input, &output, rows_per_batch, options, compression.into())
+            convert(
+                &input,
+                &output,
+                rows_per_batch,
+                row_group_rows,
+                &signals,
+                options,
+                compression.into(),
+            )
         }
         Command::RepairTail { input, output } => repair_tail(&input, &output),
         Command::Frames {
@@ -372,48 +389,217 @@ fn convert(
     input: &Path,
     output: &Path,
     rows_per_batch: usize,
+    row_group_rows: usize,
+    signals: &[String],
     options: DecodeOptions,
     compression: ParquetCompression,
 ) -> Result<()> {
+    if rows_per_batch == 0 || row_group_rows == 0 {
+        return Err(HootError::InvalidArgument(
+            "batch and row-group sizes must be greater than zero".to_owned(),
+        ));
+    }
+    let prepared = HootParser::prepare_file_with_options(input, options)?;
+    let names = signals.iter().map(String::as_str).collect::<Vec<_>>();
+    let projection = if signals.is_empty() {
+        prepared.select_all()?
+    } else {
+        prepared.select(&names)?
+    };
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let temporary = tempfile::NamedTempFile::new_in(parent)?;
-    let output_file = temporary.as_file().try_clone()?;
-    let mut writer = None;
-    let mut rows = 0_usize;
-
-    let schema =
-        HootParser::process_file_batched_with_options(input, rows_per_batch, options, |batch| {
-            rows += batch.height();
-            if writer.is_none() {
-                writer = Some(
-                    ParquetWriter::new(output_file.try_clone()?)
-                        .with_compression(compression)
-                        .batched(batch.schema())?,
-                );
-            }
-            writer
-                .as_mut()
-                .expect("writer initialized above")
-                .write_batch(&batch)?;
-            Ok(())
-        })?;
-
-    if writer.is_none() {
-        writer = Some(
-            ParquetWriter::new(output_file)
-                .with_compression(compression)
-                .batched(&schema)?,
-        );
-    }
-    writer.expect("writer initialized above").finish()?;
+    let writer = ParquetWriter::new(temporary.as_file().try_clone()?)
+        .with_compression(compression)
+        .batched(projection.schema())?;
+    let mut output_groups = ParquetGroups {
+        writer,
+        pending: None,
+        row_group_rows,
+    };
+    let mut rows = 0;
+    projection.process_batched(rows_per_batch, |batch| {
+        rows += batch.height();
+        output_groups.push(batch)
+    })?;
+    output_groups.finish()?;
     temporary
         .persist(output)
         .map_err(|error| std::io::Error::new(error.error.kind(), error.to_string()))?;
     println!(
         "wrote {} rows and {} columns to {}",
         rows,
-        schema.len(),
+        projection.schema().len(),
         output.display()
     );
     Ok(())
+}
+
+// Coalesce small decoder batches and split oversized batches so Parquet work
+// scales with row groups, while retaining at most one unfinished output group.
+struct ParquetGroups {
+    writer: BatchedWriter<File>,
+    pending: Option<DataFrame>,
+    row_group_rows: usize,
+}
+impl ParquetGroups {
+    fn push(&mut self, batch: DataFrame) -> Result<()> {
+        let mut offset = 0;
+        while offset < batch.height() {
+            let pending_rows = self.pending.as_ref().map_or(0, DataFrame::height);
+            let take = (self.row_group_rows - pending_rows).min(batch.height() - offset);
+            let part = batch.slice(offset as i64, take);
+            if let Some(pending) = &mut self.pending {
+                pending.vstack_mut(&part)?;
+            } else {
+                self.pending = Some(part);
+            }
+            offset += take;
+            if pending_rows + take == self.row_group_rows {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<()> {
+        if let Some(mut batch) = self.pending.take() {
+            // BatchedWriter emits groups per aligned chunk; merge chunks first.
+            batch.rechunk_mut();
+            self.writer.write_batch(&batch)?;
+        }
+        Ok(())
+    }
+    fn finish(mut self) -> Result<()> {
+        self.flush()?;
+        self.writer.finish()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polars::io::parquet::read::ParquetReader;
+    use polars::prelude::{NamedFrom, SerReader, Series};
+
+    #[test]
+    fn parquet_groups_split_coalesce_and_preserve_nulls() {
+        let expected = DataFrame::new(
+            7,
+            vec![
+                Series::new("timestamp".into(), (0_i64..7).collect::<Vec<_>>()).into(),
+                Series::new(
+                    "value".into(),
+                    [Some(1_i64), None, Some(3), None, None, Some(6), Some(7)],
+                )
+                .into(),
+            ],
+        )
+        .unwrap();
+        for batch_size in [1, 2, 3, 5, 7] {
+            let output = tempfile::NamedTempFile::new().unwrap();
+            let writer = ParquetWriter::new(output.reopen().unwrap())
+                .batched(expected.schema())
+                .unwrap();
+            let mut groups = ParquetGroups {
+                writer,
+                pending: None,
+                row_group_rows: 3,
+            };
+            for offset in (0..7).step_by(batch_size) {
+                groups
+                    .push(expected.slice(offset as i64, batch_size.min(7 - offset)))
+                    .unwrap();
+            }
+            groups.finish().unwrap();
+            let mut reader = ParquetReader::new(output.reopen().unwrap());
+            let metadata = reader.get_metadata().unwrap();
+            assert_eq!(
+                metadata
+                    .row_groups
+                    .iter()
+                    .map(|group| group.num_rows())
+                    .collect::<Vec<_>>(),
+                vec![3, 3, 1]
+            );
+            assert!(reader.finish().unwrap().equals_missing(&expected));
+        }
+    }
+
+    #[test]
+    fn conversion_validates_projection_sizes_and_writes_empty_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.hoot");
+        let output = dir.path().join("output.parquet");
+        std::fs::write(
+            &input,
+            include_bytes!("../tests/fixtures/synthetic-two-double.hoot"),
+        )
+        .unwrap();
+        let options: DecodeOptions = TailMode::Lenient.into();
+        for (batch, group) in [(0, 2), (2, 0)] {
+            assert!(
+                convert(
+                    &input,
+                    &output,
+                    batch,
+                    group,
+                    &[],
+                    options,
+                    ParquetCompression::Uncompressed
+                )
+                .is_err()
+            );
+            assert!(!output.exists());
+        }
+        assert!(
+            convert(
+                &input,
+                &output,
+                1,
+                2,
+                &["absent".to_owned()],
+                options,
+                ParquetCompression::Uncompressed
+            )
+            .is_err()
+        );
+        assert!(!output.exists());
+        convert(
+            &input,
+            &output,
+            1,
+            2,
+            &["x".to_owned()],
+            options,
+            ParquetCompression::Uncompressed,
+        )
+        .unwrap();
+        let frame = ParquetReader::new(File::open(&output).unwrap())
+            .finish()
+            .unwrap();
+        assert_eq!(frame.get_column_names(), ["timestamp", "x"]);
+        assert_eq!(frame.height(), 2);
+        let empty = DataFrame::new(
+            0,
+            vec![Series::new("timestamp".into(), Vec::<i64>::new()).into()],
+        )
+        .unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = ParquetWriter::new(file.reopen().unwrap())
+            .batched(empty.schema())
+            .unwrap();
+        ParquetGroups {
+            writer,
+            pending: None,
+            row_group_rows: 3,
+        }
+        .finish()
+        .unwrap();
+        assert!(
+            ParquetReader::new(file.reopen().unwrap())
+                .finish()
+                .unwrap()
+                .equals_missing(&empty)
+        );
+    }
 }

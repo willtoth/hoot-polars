@@ -36,5 +36,11 @@ Record the following without identifying the input:
 - physical frame, semantic update, row, and column counts;
 - wall-clock time and peak resident memory;
 - batch size, reorder window, and compression settings.
+- Parquet row-group size and any selected signal projection.
+
+Use `--row-group-rows` to vary output group size independently of
+`--rows-per-batch`. Compare complete output tables when changing batching;
+Parquet byte representations can differ even when the logical values agree.
+Compare projected output only against the same selected signals and timestamps.
 
 Benchmark output belongs under `target/` and must not be committed.

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{HootError, Result};
-use crate::framing::RawFrame;
+use crate::framing::InlineFrame as RawFrame;
 use crate::header::HootHeader;
 use crate::model::{
     DecodedUpdate, FrameKey, HootSchema, PhoenixDeviceInfo, PhoenixTransport, SignalInfo,
@@ -1312,8 +1312,8 @@ mod tests {
             timestamp_us: 1,
             dlc: 0,
             dlc_flags: 0,
-            payload_delta: payload.clone(),
-            payload,
+            payload_delta: payload.clone().into(),
+            payload: payload.into(),
         }
     }
 

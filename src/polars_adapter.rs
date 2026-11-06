@@ -7,7 +7,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use memmap2::Mmap;
-use polars::prelude::{DataFrame, DataType, Field, NamedFrom, Schema, Series};
+use polars::prelude::{
+    BooleanChunked, ChunkedArray, DataFrame, DataType, Field, Float32Type, Float64Type, Int64Type,
+    IntoSeries, NamedFrom, PolarsNumericType, Schema, Series,
+};
+use polars_arrow::{array::BooleanArray, bitmap::MutableBitmap, datatypes::ArrowDataType};
 
 use crate::error::{HootError, Result};
 use crate::model::{DecodedUpdate, HootSchema, SignalInfo, SignalType, SignalValue};
@@ -126,12 +130,61 @@ impl PreparedHoot {
         Ok(logical_schema)
     }
 
+    /// Validate and retain a selected output schema for repeated scans.
+    /// The input's complete companion schema remains available for decoding.
+    pub fn select(&self, signal_names: &[&str]) -> Result<PreparedProjection<'_>> {
+        self.projection(Some(signal_names))
+    }
+
+    /// Retain the complete supported output schema for repeated scans.
+    pub fn select_all(&self) -> Result<PreparedProjection<'_>> {
+        self.projection(None)
+    }
+
+    fn projection(&self, selection: Option<&[&str]>) -> Result<PreparedProjection<'_>> {
+        let signals: Arc<[SignalInfo]> = supported_signals(&self.report.schema, selection)?.into();
+        let schema = polars_schema(&signals);
+        Ok(PreparedProjection {
+            prepared: self,
+            signals,
+            schema,
+        })
+    }
+
     fn process_batched_inner<F>(
         &self,
         rows_per_batch: usize,
         selection: Option<&[&str]>,
-        mut on_batch: F,
+        on_batch: F,
     ) -> Result<Schema>
+    where
+        F: FnMut(DataFrame) -> Result<()>,
+    {
+        self.projection(selection)?
+            .process_batched(rows_per_batch, on_batch)
+    }
+
+    #[cfg(test)]
+    fn frame_iter_calls(&self) -> usize {
+        self.frame_iter_calls.get()
+    }
+}
+
+/// A reusable output projection borrowing an already prepared file.
+/// Selection validation and output schema construction happen once; every scan
+/// still validates the input and preserves physical delta state for all records.
+pub struct PreparedProjection<'a> {
+    prepared: &'a PreparedHoot,
+    signals: Arc<[SignalInfo]>,
+    schema: Schema,
+}
+
+impl PreparedProjection<'_> {
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    pub fn process_batched<F>(&self, rows_per_batch: usize, mut on_batch: F) -> Result<Schema>
     where
         F: FnMut(DataFrame) -> Result<()>,
     {
@@ -140,30 +193,24 @@ impl PreparedHoot {
                 "rows_per_batch must be greater than zero".to_owned(),
             ));
         }
-        let reader = HootReader::with_options(&self.mmap, self.options)?;
-        let signals = supported_signals(&self.report.schema, selection)?;
-        let polars_schema = polars_schema(&signals);
+        let reader = HootReader::with_options(&self.prepared.mmap, self.prepared.options)?;
         let result = stream_batches(
             &reader,
-            &self.report.schema,
+            &self.prepared.report.schema,
             rows_per_batch,
-            self.options,
-            signals,
+            self.prepared.options,
+            Arc::clone(&self.signals),
             &mut on_batch,
         );
         #[cfg(test)]
-        self.frame_iter_calls.set(
-            self.frame_iter_calls
+        self.prepared.frame_iter_calls.set(
+            self.prepared
+                .frame_iter_calls
                 .get()
                 .saturating_add(reader.frame_iter_calls()),
         );
         result?;
-        Ok(polars_schema)
-    }
-
-    #[cfg(test)]
-    fn frame_iter_calls(&self) -> usize {
-        self.frame_iter_calls.get()
+        Ok(self.schema.clone())
     }
 }
 
@@ -397,13 +444,12 @@ fn stream_batches<F>(
     _schema: &HootSchema,
     rows_per_batch: usize,
     options: DecodeOptions,
-    signals: Vec<SignalInfo>,
+    signals: Arc<[SignalInfo]>,
     on_batch: &mut F,
 ) -> Result<()>
 where
     F: FnMut(DataFrame) -> Result<()>,
 {
-    let signals: Arc<[SignalInfo]> = signals.into();
     let mut reorder = ReorderBuffer::new(&signals, options)?;
     let mut rows = SparseBatch::new(Arc::clone(&signals), rows_per_batch);
     for update in reader.decoded_updates(_schema) {
@@ -552,15 +598,13 @@ struct NarrowSparseBatch {
     signals: Arc<[SignalInfo]>,
     timestamps: Vec<i64>,
     source_sequences: Vec<i64>,
-    columns: Vec<Vec<Option<SignalValue>>>,
+    columns: Vec<Vec<(usize, SignalValue)>>,
 }
 
 impl NarrowSparseBatch {
     fn new(signals: Arc<[SignalInfo]>, capacity: usize) -> Self {
         let initial_capacity = capacity.min(1_024);
-        let columns = (0..signals.len())
-            .map(|_| Vec::with_capacity(initial_capacity))
-            .collect();
+        let columns = (0..signals.len()).map(|_| Vec::new()).collect();
         Self {
             signals,
             timestamps: Vec::with_capacity(initial_capacity),
@@ -577,17 +621,12 @@ impl NarrowSparseBatch {
         self.timestamps.is_empty()
     }
 
-    fn push_row(
-        &mut self,
-        timestamp: i64,
-        source_sequence: i64,
-        mut values: Vec<Option<SignalValue>>,
-    ) {
-        debug_assert_eq!(values.len(), self.columns.len());
+    fn push_row(&mut self, timestamp: i64, source_sequence: i64, values: SparseValues) {
+        let row_index = self.timestamps.len();
         self.timestamps.push(timestamp);
         self.source_sequences.push(source_sequence);
-        for (column, value) in self.columns.iter_mut().zip(&mut values) {
-            column.push(value.take());
+        for (column_index, value) in values {
+            self.columns[column_index].push((row_index, value));
         }
     }
 
@@ -597,7 +636,7 @@ impl NarrowSparseBatch {
         columns.push(Series::new("timestamp".into(), self.timestamps).into());
         columns.push(Series::new("source_sequence".into(), self.source_sequences).into());
         for (signal, values) in self.signals.iter().zip(self.columns) {
-            columns.push(build_series(signal, values)?.into());
+            columns.push(build_sparse_series(signal, values, height)?.into());
         }
         Ok(DataFrame::new(height, columns)?)
     }
@@ -605,19 +644,18 @@ impl NarrowSparseBatch {
 
 struct NarrowPendingRow {
     source_sequence: i64,
-    values: Vec<Option<SignalValue>>,
+    values: SparseValues,
 }
 
 struct NarrowRow {
     timestamp: i64,
     source_sequence: i64,
     group_index: usize,
-    values: Vec<Option<SignalValue>>,
+    values: SparseValues,
 }
 
 struct NarrowReorderBuffer {
     index: HashMap<u32, (usize, usize)>,
-    column_counts: Vec<usize>,
     pending: HashMap<(i64, usize), NarrowPendingRow>,
     rows: BinaryHeap<Reverse<(i64, usize)>>,
     timestamp_counts: HashMap<i64, usize>,
@@ -641,11 +679,6 @@ impl NarrowReorderBuffer {
         }
         Ok(Self {
             index: groups.index.clone(),
-            column_counts: groups
-                .groups
-                .iter()
-                .map(|group| group.signals.len())
-                .collect(),
             pending: HashMap::new(),
             rows: BinaryHeap::new(),
             timestamp_counts: HashMap::new(),
@@ -687,12 +720,12 @@ impl NarrowReorderBuffer {
                     .or_default() += 1;
                 entry.insert(NarrowPendingRow {
                     source_sequence,
-                    values: (0..self.column_counts[group_index]).map(|_| None).collect(),
+                    values: SparseValues::new(),
                 })
             }
         };
         row.source_sequence = row.source_sequence.max(source_sequence);
-        row.values[column_index] = Some(update.value);
+        row.values.insert(column_index, update.value);
         Ok(())
     }
 
@@ -819,17 +852,32 @@ fn supported_signals(schema: &HootSchema, selection: Option<&[&str]>) -> Result<
     Ok(signals)
 }
 
+// Only present updates occupy reorder rows and intermediate column storage.
+type SparseValues = BTreeMap<usize, SignalValue>;
+
+fn sparse_column(
+    values: Vec<(usize, SignalValue)>,
+    height: usize,
+) -> impl Iterator<Item = Option<SignalValue>> {
+    let mut values = values.into_iter().peekable();
+    (0..height).map(move |row| {
+        if values.peek().is_some_and(|(index, _)| *index == row) {
+            values.next().map(|(_, value)| value)
+        } else {
+            None
+        }
+    })
+}
+
 struct SparseBatch {
     signals: Arc<[SignalInfo]>,
     timestamps: Vec<i64>,
-    columns: Vec<Vec<Option<SignalValue>>>,
+    columns: Vec<Vec<(usize, SignalValue)>>,
 }
 
 impl SparseBatch {
     fn new(signals: Arc<[SignalInfo]>, capacity: usize) -> Self {
-        let columns = (0..signals.len())
-            .map(|_| Vec::with_capacity(capacity))
-            .collect();
+        let columns = (0..signals.len()).map(|_| Vec::new()).collect();
         Self {
             signals,
             timestamps: Vec::with_capacity(capacity),
@@ -845,11 +893,11 @@ impl SparseBatch {
         self.timestamps.is_empty()
     }
 
-    fn push_row(&mut self, timestamp: i64, mut values: Vec<Option<SignalValue>>) {
-        debug_assert_eq!(values.len(), self.columns.len());
+    fn push_row(&mut self, timestamp: i64, values: SparseValues) {
+        let row_index = self.timestamps.len();
         self.timestamps.push(timestamp);
-        for (column, value) in self.columns.iter_mut().zip(&mut values) {
-            column.push(value.take());
+        for (column_index, value) in values {
+            self.columns[column_index].push((row_index, value));
         }
     }
 
@@ -858,7 +906,7 @@ impl SparseBatch {
         let mut columns = Vec::with_capacity(self.signals.len() + 1);
         columns.push(Series::new("timestamp".into(), self.timestamps).into());
         for (signal, values) in self.signals.iter().zip(self.columns) {
-            columns.push(build_series(signal, values)?.into());
+            columns.push(build_sparse_series(signal, values, height)?.into());
         }
         Ok(DataFrame::new(height, columns)?)
     }
@@ -866,8 +914,7 @@ impl SparseBatch {
 
 struct ReorderBuffer {
     index: HashMap<u32, usize>,
-    column_count: usize,
-    pending: HashMap<i64, Vec<Option<SignalValue>>>,
+    pending: HashMap<i64, SparseValues>,
     timestamps: BinaryHeap<Reverse<i64>>,
     max_timestamp: Option<i64>,
     emitted_through: Option<i64>,
@@ -893,7 +940,6 @@ impl ReorderBuffer {
                 .enumerate()
                 .map(|(index, signal)| (signal.raw_id, index))
                 .collect(),
-            column_count: signals.len(),
             pending: HashMap::new(),
             timestamps: BinaryHeap::new(),
             max_timestamp: None,
@@ -924,14 +970,14 @@ impl ReorderBuffer {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 self.timestamps.push(Reverse(update.timestamp_us));
-                entry.insert(vec![None; self.column_count])
+                entry.insert(SparseValues::new())
             }
         };
-        values[index] = Some(update.value);
+        values.insert(index, update.value);
         Ok(())
     }
 
-    fn pop_ready(&mut self, force: bool) -> Option<(i64, Vec<Option<SignalValue>>)> {
+    fn pop_ready(&mut self, force: bool) -> Option<(i64, SparseValues)> {
         let timestamp = self.timestamps.peek()?.0;
         let ready = force
             || self
@@ -960,7 +1006,89 @@ impl ReorderBuffer {
     }
 }
 
-fn build_series(signal: &SignalInfo, values: Vec<Option<SignalValue>>) -> Result<Series> {
+fn build_sparse_series(
+    signal: &SignalInfo,
+    values: Vec<(usize, SignalValue)>,
+    height: usize,
+) -> Result<Series> {
+    let dtype = signal
+        .signal_type
+        .polars_type()
+        .ok_or_else(|| HootError::Schema("unsupported column type".to_owned()))?;
+    if values.is_empty() {
+        return Ok(Series::full_null(
+            signal.name.as_str().into(),
+            height,
+            &dtype,
+        ));
+    }
+    match signal.signal_type {
+        SignalType::Int64 => {
+            numeric_column::<Int64Type>(signal, values, height, |value| match value {
+                SignalValue::Int64(value) => Some(value),
+                _ => None,
+            })
+        }
+        SignalType::Float32 => {
+            numeric_column::<Float32Type>(signal, values, height, |value| match value {
+                SignalValue::Float32(value) => Some(value),
+                _ => None,
+            })
+        }
+        SignalType::Float64 => {
+            numeric_column::<Float64Type>(signal, values, height, |value| match value {
+                SignalValue::Float64(value) => Some(value),
+                _ => None,
+            })
+        }
+        SignalType::Boolean => {
+            let mut data = MutableBitmap::from_len_zeroed(height);
+            let mut validity = MutableBitmap::from_len_zeroed(height);
+            for (row, value) in values {
+                let SignalValue::Boolean(value) = value else {
+                    return Err(HootError::Schema("value type mismatch".to_owned()));
+                };
+                data.set(row, value);
+                validity.set(row, true);
+            }
+            Ok(BooleanChunked::with_chunk(
+                signal.name.as_str().into(),
+                BooleanArray::new(ArrowDataType::Boolean, data.into(), Some(validity.into())),
+            )
+            .into_series())
+        }
+        _ => build_series(signal, sparse_column(values, height)),
+    }
+}
+
+fn numeric_column<T: PolarsNumericType>(
+    signal: &SignalInfo,
+    values: Vec<(usize, SignalValue)>,
+    height: usize,
+    convert: impl Fn(SignalValue) -> Option<T::Native>,
+) -> Result<Series>
+where
+    ChunkedArray<T>: IntoSeries,
+{
+    let mut data = vec![T::Native::default(); height];
+    let mut validity = MutableBitmap::from_len_zeroed(height);
+    for (row, value) in values {
+        data[row] =
+            convert(value).ok_or_else(|| HootError::Schema("value type mismatch".to_owned()))?;
+        validity.set(row, true);
+    }
+    Ok(ChunkedArray::<T>::from_vec_validity(
+        signal.name.as_str().into(),
+        data,
+        Some(validity.into()),
+    )
+    .into_series())
+}
+
+fn build_series(
+    signal: &SignalInfo,
+    values: impl Iterator<Item = Option<SignalValue>>,
+) -> Result<Series> {
     let name = signal.name.as_str().into();
     let mismatch = || {
         HootError::Schema(format!(
@@ -972,7 +1100,6 @@ fn build_series(signal: &SignalInfo, values: Vec<Option<SignalValue>>) -> Result
         SignalType::Raw => Series::new(
             name,
             values
-                .into_iter()
                 .map(|value| match value {
                     Some(SignalValue::Raw(value)) => {
                         Ok(Some(String::from_utf8_lossy(&value).into_owned()))
@@ -1052,12 +1179,14 @@ fn build_series(signal: &SignalInfo, values: Vec<Option<SignalValue>>) -> Result
     Ok(series)
 }
 
-fn typed_values<T, F>(values: Vec<Option<SignalValue>>, convert: F) -> Result<Vec<Option<T>>>
+fn typed_values<T, F>(
+    values: impl Iterator<Item = Option<SignalValue>>,
+    convert: F,
+) -> Result<Vec<Option<T>>>
 where
     F: Fn(SignalValue) -> Option<T>,
 {
     values
-        .into_iter()
         .map(|value| match value {
             Some(value) => convert(value)
                 .map(Some)
@@ -1069,7 +1198,7 @@ where
 
 fn list_series<F>(
     name: polars::prelude::PlSmallStr,
-    values: Vec<Option<SignalValue>>,
+    values: impl Iterator<Item = Option<SignalValue>>,
     inner_type: DataType,
     convert: F,
 ) -> Result<Series>
@@ -1077,7 +1206,6 @@ where
     F: Fn(SignalValue) -> Option<Series>,
 {
     let values = values
-        .into_iter()
         .map(|value| match value {
             Some(value) => convert(value)
                 .map(Some)
@@ -1383,5 +1511,166 @@ mod tests {
         assert_eq!(rows[0].timestamp, 50);
         assert_eq!(rows[0].source_sequence, 10);
         assert_eq!(rows[1].source_sequence, 20);
+    }
+    fn test_signal(raw_id: u32, signal_type: SignalType) -> SignalInfo {
+        SignalInfo {
+            raw_id,
+            name: format!("s{raw_id}"),
+            signal_type,
+            original_type: signal_type.original_type(),
+            units: String::new(),
+            metadata: "{}".to_owned(),
+            source: crate::model::SignalSource::Custom,
+            support: crate::model::SignalSupport::Full,
+            bus: "Simulation".to_owned(),
+            device: None,
+            definition_decoded_offset: 0,
+        }
+    }
+
+    #[test]
+    fn sparse_columns_preserve_every_type_nulls_and_empty_batches() {
+        let cases = [
+            (SignalType::Raw, SignalValue::Raw(vec![0, 255, 65])),
+            (SignalType::Boolean, SignalValue::Boolean(true)),
+            (SignalType::Int64, SignalValue::Int64(-9)),
+            (SignalType::Float32, SignalValue::Float32(1.5)),
+            (SignalType::Float64, SignalValue::Float64(2.5)),
+            (SignalType::String, SignalValue::String("text".to_owned())),
+            (
+                SignalType::BooleanArray,
+                SignalValue::BooleanArray(vec![true, false]),
+            ),
+            (SignalType::Int64Array, SignalValue::Int64Array(vec![-1, 2])),
+            (
+                SignalType::Float32Array,
+                SignalValue::Float32Array(vec![1.5]),
+            ),
+            (SignalType::Float64Array, SignalValue::Float64Array(vec![])),
+            (
+                SignalType::StringArray,
+                SignalValue::StringArray(vec!["".to_owned(), "a".to_owned()]),
+            ),
+        ];
+        for (signal_type, value) in cases {
+            let signal = test_signal(1, signal_type);
+            let expected = build_series(&signal, std::iter::once(Some(value.clone()))).unwrap();
+            let actual = build_sparse_series(&signal, vec![(2, value)], 4).unwrap();
+            assert_eq!(actual.len(), 4);
+            assert_eq!(actual.null_count(), 3);
+            assert!(actual.slice(2, 1).equals_missing(&expected));
+            assert_eq!(actual.dtype(), &signal_type.polars_type().unwrap());
+            let empty = build_sparse_series(&signal, vec![], 0).unwrap();
+            let nulls = build_sparse_series(&signal, vec![], 4).unwrap();
+            assert_eq!(empty.len(), 0);
+            assert_eq!(empty.dtype(), actual.dtype());
+            assert_eq!(nulls.null_count(), 4);
+            assert_eq!(nulls.dtype(), actual.dtype());
+        }
+        let signal = test_signal(1, SignalType::Int64);
+        assert!(build_sparse_series(&signal, vec![(0, SignalValue::Boolean(true))], 1).is_err());
+    }
+
+    #[test]
+    fn sparse_rows_store_only_updates_and_keep_last_value_and_limits() {
+        let signals = (0..1000)
+            .map(|id| test_signal(id, SignalType::Int64))
+            .collect::<Vec<_>>();
+        let mut reorder = ReorderBuffer::new(
+            &signals,
+            DecodeOptions {
+                max_buffered_rows: 1,
+                ..DecodeOptions::default()
+            },
+        )
+        .unwrap();
+        let update = |timestamp_us, raw_id, value| DecodedUpdate {
+            timestamp_us,
+            raw_id,
+            value: SignalValue::Int64(value),
+            decoded_offset: 0,
+            compressed_byte_offset: 80,
+        };
+        reorder.accept(update(10, 999, 1)).unwrap();
+        reorder.accept(update(10, 999, 2)).unwrap();
+        assert_eq!(reorder.pending[&10].len(), 1);
+        reorder.check_limit().unwrap();
+        reorder.accept(update(11, 0, 3)).unwrap();
+        assert!(matches!(
+            reorder.check_limit(),
+            Err(HootError::ReorderBufferLimit { .. })
+        ));
+        let mut batch = SparseBatch::new(signals.into(), 2);
+        while let Some((timestamp, values)) = reorder.pop_ready(true) {
+            batch.push_row(timestamp, values);
+        }
+        assert_eq!(batch.columns.iter().map(Vec::len).sum::<usize>(), 2);
+        let frame = batch.build().unwrap();
+        assert_eq!(frame.column("s999").unwrap().i64().unwrap().get(0), Some(2));
+        assert_eq!(frame.column("s999").unwrap().i64().unwrap().get(1), None);
+        assert!(matches!(
+            reorder.accept(update(10, 999, 4)),
+            Err(HootError::LateTimestamp { .. })
+        ));
+    }
+
+    #[test]
+    fn prepared_projection_reuses_schema_and_matches_repeated_scans() {
+        let input = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(input.path(), controlled_two_double_file()).unwrap();
+        let prepared = HootParser::prepare_file(input.path()).unwrap();
+        let projection = prepared.select(&["x"]).unwrap();
+        assert_eq!(prepared.frame_iter_calls(), 1);
+        let mut outputs = Vec::new();
+        for size in [1, 2] {
+            let mut frame: Option<DataFrame> = None;
+            projection
+                .process_batched(size, |batch| {
+                    if let Some(frame) = &mut frame {
+                        frame.vstack_mut(&batch)?;
+                    } else {
+                        frame = Some(batch);
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            outputs.push(frame.unwrap());
+        }
+        assert_eq!(prepared.frame_iter_calls(), 3);
+        assert!(outputs[0].equals_missing(&outputs[1]));
+        assert_eq!(outputs[0].schema().as_ref(), projection.schema());
+        assert!(prepared.select(&[]).is_err());
+        assert!(prepared.select(&["absent"]).is_err());
+        assert!(projection.process_batched(0, |_| Ok(())).is_err());
+    }
+    proptest::proptest! {
+        #[test]
+        fn sparse_batches_match_dense_reference(updates in proptest::collection::vec((0_i64..20, 0_u32..8, proptest::prelude::any::<i64>()), 0..120)) {
+            let signals: Arc<[SignalInfo]> = (0..8).map(|id| test_signal(id, SignalType::Int64)).collect::<Vec<_>>().into();
+            let mut reorder = ReorderBuffer::new(&signals, DecodeOptions::default()).unwrap();
+            let mut expected = BTreeMap::<i64, Vec<Option<i64>>>::new();
+            for (timestamp_us, raw_id, value) in updates {
+                expected.entry(timestamp_us).or_insert_with(|| vec![None; 8])[raw_id as usize] = Some(value);
+                reorder.accept(DecodedUpdate { timestamp_us, raw_id, value: SignalValue::Int64(value), decoded_offset: 0, compressed_byte_offset: 80 }).unwrap();
+            }
+            let mut wide = SparseBatch::new(Arc::clone(&signals), 20);
+            let mut narrow = NarrowSparseBatch::new(signals, 20);
+            while let Some((timestamp, values)) = reorder.pop_ready(true) {
+                narrow.push_row(timestamp, timestamp, values.clone());
+                wide.push_row(timestamp, values);
+            }
+            let wide = wide.build().unwrap();
+            let narrow = narrow.build().unwrap();
+            assert_eq!(wide.height(), expected.len());
+            for (row, (timestamp, values)) in expected.iter().enumerate() {
+                assert_eq!(wide.column("timestamp").unwrap().i64().unwrap().get(row), Some(*timestamp));
+                assert_eq!(narrow.column("source_sequence").unwrap().i64().unwrap().get(row), Some(*timestamp));
+                for (column, expected) in values.iter().enumerate() {
+                    let name = format!("s{column}");
+                    assert_eq!(wide.column(&name).unwrap().i64().unwrap().get(row), *expected);
+                    assert_eq!(narrow.column(&name).unwrap().i64().unwrap().get(row), *expected);
+                }
+            }
+        }
     }
 }
