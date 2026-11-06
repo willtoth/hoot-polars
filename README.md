@@ -54,8 +54,9 @@ typed update iterator.
 
 `PreparedHoot::select` returns a reusable `PreparedProjection`; `select_all`
 retains all supported columns. Repeated scans reuse schema discovery and
-selection validation. Physical decoding still visits every record to preserve
-delta state and validation. Selected output includes timestamps with updates
+selection validation. Excluded fields are validated without materializing their
+values. Physical decoding still visits every record to preserve delta state
+and validation. Selected output includes timestamps with updates
 to the selected signals.
 
 `PreparedHoot::process_narrow_batched` is intended for database ingestion. It
@@ -89,6 +90,8 @@ cargo run -- info robot.hoot --semantic-stats
 cargo run -- schema robot.hoot
 cargo run -- convert robot.hoot robot.parquet --rows-per-batch 5000
 cargo run -- convert robot.hoot selected.parquet --signal device_1_motor_voltage
+cargo run --release -- convert robot.hoot robot.parquet --pipeline
+cargo run --release -- convert robot.hoot grouped-output --layout grouped
 cargo run -- repair-tail truncated.hoot repaired.hoot
 cargo run -- frames robot.hoot --arbitration-id 0x02046bc0
 ```
@@ -97,18 +100,49 @@ Use `--tail strict` to require a complete final record and entropy terminator.
 `repair-tail` writes a new canonical copy at the retained bit boundary and
 refuses to overwrite either its input or an existing output. Conversion uses a
 temporary file beside the destination and persists it only after the Parquet
-footer is complete.
+footer is complete and the buffered writer has flushed successfully.
 
 `--rows-per-batch` controls decoder batches; `--row-group-rows` independently
 controls Parquet groups. Both default to 50,000. Smaller decoder batches are
 coalesced into output groups, and larger batches are split. Repeat `--signal`
 to export multiple named signals. The writer retains at most one unfinished
-row group in addition to the current decoder batch.
+row group in addition to the current decoder batch. Optional `--pipeline`
+overlaps decoding with Parquet writing on a separate thread, preserving output
+order and retaining at most one queued decoder batch. The writer can also be
+processing a batch while the decoder builds the next, so this mode uses more
+memory. Conversion waits for the writer to finish and propagates decoding,
+writing, and flush failures before saving the destination. Synchronous writing
+remains the default.
+
+`--layout grouped` writes a new directory containing one Parquet table per
+device and a separate table for custom signals. Each table retains `timestamp`
+and `source_sequence` for ordering and contains only its group's signal columns.
+This avoids filling every device's columns at every other device's timestamp.
+The resulting tables have separate schemas and row counts; consumers must merge
+them explicitly if they need the default wide table. Grouped output currently
+rejects `--signal` and `--pipeline`. Batch and row-group controls still apply,
+with a pending batch and output group per device.
+
+Grouped filenames follow sorted schema groups; `manifest.json` maps group names
+to filenames. Files are staged beside the destination, finished and flushed,
+then copied into a newly reserved directory. Existing output paths are never
+overwritten. The complete, flushed manifest is published atomically under its
+final name last as the completion marker; consumers must wait for it before
+reading the dataset. A failed publication removes files created by that attempt.
+Groups with no decoded rows
+have no output table. The default `--layout wide` still writes one Parquet file.
+
+Parquet encoding and compression run across columns in the existing Polars
+thread pool before ordered writing. Only the current row group's compressed
+pages are retained, in addition to the decoder and column buffers.
 
 Internally, decoding uses an 11-bit Huffman lookup with checked tail handling
 and inline physical payloads. Reordering and intermediate columns store only
-present values; typed column construction adds the required nulls when a batch
-is emitted. Public physical records continue to own their vector payloads.
+present values; independent columns are constructed in parallel for large
+batches. Catalog text stays borrowed internally until column construction;
+public values retain their owned representation. Typed column construction
+adds the required nulls when a batch is emitted. Public physical records
+continue to own their vector payloads.
 
 See [compatibility](docs/compatibility.md) for the supported boundary and
 [format notes](docs/hoot-format.md) for the implemented byte layout.

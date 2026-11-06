@@ -6,14 +6,14 @@
 //! frame concatenates classic status groups, so both transports share field
 //! definitions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::error::{HootError, Result};
 use crate::framing::InlineFrame as RawFrame;
 use crate::header::HootHeader;
 use crate::model::{
-    DecodedUpdate, FrameKey, HootSchema, PhoenixDeviceInfo, PhoenixTransport, SignalInfo,
-    SignalSource, SignalSupport, SignalType, SignalValue,
+    DecodedUpdate, DecodedValue, FrameKey, HootSchema, PhoenixDeviceInfo, PhoenixTransport,
+    SignalInfo, SignalSource, SignalSupport, SignalType,
 };
 
 const DEVICE_ID_MASK: u32 = 0x3f;
@@ -695,11 +695,22 @@ pub(crate) fn add_schema(
 }
 
 impl CatalogDecoder {
+    #[cfg(test)]
     pub(crate) fn decode_frame_into(
         &mut self,
         frame: &RawFrame,
         kind: CatalogFrame,
         updates: &mut std::collections::VecDeque<DecodedUpdate>,
+    ) -> Result<()> {
+        self.decode_frame_selected_into(frame, kind, updates, None)
+    }
+
+    pub(crate) fn decode_frame_selected_into(
+        &mut self,
+        frame: &RawFrame,
+        kind: CatalogFrame,
+        updates: &mut std::collections::VecDeque<DecodedUpdate>,
+        selected: Option<&HashSet<u32>>,
     ) -> Result<()> {
         let expected = match kind.group {
             FrameGroup::Version => 6,
@@ -751,25 +762,31 @@ impl CatalogDecoder {
             }
             for definitions in definitions(*group) {
                 for definition in *definitions {
-                    updates.push_back(update(
-                        frame,
-                        phoenix_raw_id(definition.spn, kind.device_id),
-                        decode_value(definition.encoding, packed),
-                    ));
+                    let raw_id = phoenix_raw_id(definition.spn, kind.device_id);
+                    if selected.is_none_or(|ids| ids.contains(&raw_id)) {
+                        updates.push_back(update(
+                            frame,
+                            raw_id,
+                            decode_value(definition.encoding, packed),
+                        ));
+                    }
                 }
             }
         }
-        updates.push_back(update(
-            frame,
-            timestamp_raw_id(kind.device_id),
-            SignalValue::Float64(frame.timestamp_us as f64 / 1_000_000.0),
-        ));
+        let raw_id = timestamp_raw_id(kind.device_id);
+        if selected.is_none_or(|ids| ids.contains(&raw_id)) {
+            updates.push_back(update(
+                frame,
+                raw_id,
+                DecodedValue::Float64(frame.timestamp_us as f64 / 1_000_000.0),
+            ));
+        }
         Ok(())
     }
 }
 
 pub(crate) fn reset_update(frame: &RawFrame, device_id: u8) -> DecodedUpdate {
-    update(frame, reset_count_raw_id(device_id), SignalValue::Int64(0))
+    update(frame, reset_count_raw_id(device_id), DecodedValue::Int64(0))
 }
 
 impl CatalogFrame {
@@ -830,14 +847,14 @@ fn signal_info(
     }
 }
 
-fn decode_value(encoding: Encoding, packed: u64) -> SignalValue {
+fn decode_value(encoding: Encoding, packed: u64) -> DecodedValue {
     match encoding {
         Encoding::Signed {
             shift,
             width,
             scale,
             bias,
-        } => SignalValue::Float64(
+        } => DecodedValue::Float64(
             sign_extend(extract(packed, shift, width), u32::from(width)) as f64 * scale + bias,
         ),
         Encoding::Unsigned {
@@ -845,15 +862,17 @@ fn decode_value(encoding: Encoding, packed: u64) -> SignalValue {
             width,
             scale,
             bias,
-        } => SignalValue::Float64(extract(packed, shift, width) as f64 * scale + bias),
+        } => DecodedValue::Float64(extract(packed, shift, width) as f64 * scale + bias),
         Encoding::Float32 {
             shift,
             stored_width,
         } => {
             let bits = extract(packed, shift, stored_width) << (32 - stored_width);
-            SignalValue::Float64(f64::from(f32::from_bits(bits as u32)))
+            DecodedValue::Float64(f64::from(f32::from_bits(bits as u32)))
         }
-        Encoding::Text(encoding) => SignalValue::String(decode_text(encoding, packed).to_owned()),
+        Encoding::Text(encoding) => {
+            DecodedValue::String(std::borrow::Cow::Borrowed(decode_text(encoding, packed)))
+        }
     }
 }
 
@@ -1037,7 +1056,7 @@ fn insert_if_absent(schema: &mut HootSchema, signal: SignalInfo) {
     }
 }
 
-fn update(frame: &RawFrame, raw_id: u32, value: SignalValue) -> DecodedUpdate {
+fn update(frame: &RawFrame, raw_id: u32, value: DecodedValue) -> DecodedUpdate {
     DecodedUpdate {
         timestamp_us: frame.timestamp_us,
         raw_id,
@@ -1104,19 +1123,35 @@ fn sign_extend(value: u64, width: u32) -> i64 {
 mod tests {
     use super::*;
 
-    fn value(definitions: &[SignalDef], leaf: &str, payload: &str) -> SignalValue {
+    fn value(definitions: &[SignalDef], leaf: &str, payload: &str) -> DecodedValue {
         let bytes: [u8; 8] = hex::decode(payload).unwrap().try_into().unwrap();
         let definition = definitions.iter().find(|item| item.leaf == leaf).unwrap();
         decode_value(definition.encoding, u64::from_le_bytes(bytes))
     }
 
-    fn packed_value(definitions: &[SignalDef], leaf: &str, packed: u64) -> SignalValue {
+    fn packed_value(definitions: &[SignalDef], leaf: &str, packed: u64) -> DecodedValue {
         let definition = definitions.iter().find(|item| item.leaf == leaf).unwrap();
         decode_value(definition.encoding, packed)
     }
 
     fn signed_bits(value: i64, width: u8) -> u64 {
         (value as u64) & ((1_u64 << width) - 1)
+    }
+
+    #[test]
+    fn catalog_text_is_borrowed_but_public_values_remain_owned() {
+        let value = decode_value(Encoding::Text(TextEncoding::BridgeOutput), 0);
+        assert!(matches!(
+            value,
+            DecodedValue::String(std::borrow::Cow::Borrowed(_))
+        ));
+        let public: crate::model::SignalValue = value.into();
+        assert!(matches!(public, crate::model::SignalValue::String(_)));
+        let custom = DecodedValue::from(crate::model::SignalValue::String("custom".to_owned()));
+        assert!(matches!(
+            custom,
+            DecodedValue::String(std::borrow::Cow::Owned(_))
+        ));
     }
 
     #[test]
@@ -1133,55 +1168,55 @@ mod tests {
     fn classic_layout_samples_decode_as_expected() {
         assert_eq!(
             value(MOTOR_OUTPUT, "MotorVoltage", "080580ef1c71b10d"),
-            SignalValue::Float64(3.22)
+            DecodedValue::Float64(3.22)
         );
         assert_eq!(
             value(MOTOR_OUTPUT, "DutyCycle", "080580ef1c71b10d"),
-            SignalValue::Float64(0.27734375)
+            DecodedValue::Float64(0.27734375)
         );
         assert_eq!(
             value(MOTOR_OUTPUT, "TorqueCurrent", "080580ef1c71b10d"),
-            SignalValue::Float64(3505.0 * 0.01)
+            DecodedValue::Float64(3505.0 * 0.01)
         );
         assert_eq!(
             value(MOTOR_OUTPUT, "BridgeOutput", "080580ef1c71b10d"),
-            SignalValue::String("BridgeReq_FOCTorque".to_owned())
+            DecodedValue::String("BridgeReq_FOCTorque".into())
         );
 
         let supply = "120ae4014c191f1c";
         assert_eq!(
             value(SUPPLY_TEMP, "StatorCurrent", supply),
-            SignalValue::Float64(51.56)
+            DecodedValue::Float64(51.56)
         );
         assert_eq!(
             value(SUPPLY_TEMP, "SupplyCurrent", supply),
-            SignalValue::Float64(19.36)
+            DecodedValue::Float64(19.36)
         );
         assert_eq!(
             value(SUPPLY_TEMP, "SupplyVoltage", supply),
-            SignalValue::Float64(304.0 * 0.025 + 4.0)
+            DecodedValue::Float64(304.0 * 0.025 + 4.0)
         );
         assert_eq!(
             value(SUPPLY_TEMP, "DeviceTemp", supply),
-            SignalValue::Float64(25.0)
+            DecodedValue::Float64(25.0)
         );
         assert_eq!(
             value(SUPPLY_TEMP, "ProcessorTemp", supply),
-            SignalValue::Float64(31.0)
+            DecodedValue::Float64(31.0)
         );
         assert_eq!(
             value(SUPPLY_TEMP, "AncillaryDeviceTemp", supply),
-            SignalValue::Float64(28.0)
+            DecodedValue::Float64(28.0)
         );
 
         let motion = "240080d4ffffff3f";
         assert_eq!(
             value(MOTION, "Velocity", motion),
-            SignalValue::Float64(0.017578125)
+            DecodedValue::Float64(0.017578125)
         );
         assert_eq!(
             value(MOTION, "Acceleration", motion),
-            SignalValue::Float64(-0.25)
+            DecodedValue::Float64(-0.25)
         );
     }
 
@@ -1194,10 +1229,10 @@ mod tests {
             let definition = VERSION.iter().find(|item| item.leaf == leaf).unwrap();
             decode_value(definition.encoding, packed)
         };
-        assert_eq!(read("VersionMajor"), SignalValue::Float64(26.0));
-        assert_eq!(read("VersionMinor"), SignalValue::Float64(2.0));
-        assert_eq!(read("Version"), SignalValue::Float64(436_338_688.0));
-        assert_eq!(read("IsProLicensed"), SignalValue::Float64(1.0));
+        assert_eq!(read("VersionMajor"), DecodedValue::Float64(26.0));
+        assert_eq!(read("VersionMinor"), DecodedValue::Float64(2.0));
+        assert_eq!(read("Version"), DecodedValue::Float64(436_338_688.0));
+        assert_eq!(read("IsProLicensed"), DecodedValue::Float64(1.0));
     }
 
     #[test]
@@ -1210,34 +1245,34 @@ mod tests {
             | (1_u64 << 62);
         assert_eq!(
             packed_value(PID_STATE, "PIDDutyCycle_IntegratedAccum", pid_state),
-            SignalValue::Float64(-10.0 / 1024.0)
+            DecodedValue::Float64(-10.0 / 1024.0)
         );
         assert_eq!(
             packed_value(PID_STATE, "PIDMotorVoltage_FeedForward", pid_state),
-            SignalValue::Float64(-0.06)
+            DecodedValue::Float64(-0.06)
         );
         assert_eq!(
             packed_value(PID_STATE, "ControlMode", pid_state),
-            SignalValue::String("MotionMagicExpoTorqueCurrentFOC".to_owned())
+            DecodedValue::String("MotionMagicExpoTorqueCurrentFOC".into())
         );
         assert_eq!(
             packed_value(PID_STATE, "MotionMagicAtTarget", pid_state),
-            SignalValue::Float64(1.0)
+            DecodedValue::Float64(1.0)
         );
         assert_eq!(
             packed_value(PID_STATE, "MotionMagicIsRunning", pid_state),
-            SignalValue::Float64(0.0)
+            DecodedValue::Float64(0.0)
         );
         assert_eq!(
             packed_value(PID_STATE, "RobotEnable", pid_state),
-            SignalValue::String("Enabled".to_owned())
+            DecodedValue::String("Enabled".into())
         );
 
         let reference = u64::from(1.5_f32.to_bits());
         let error = u64::from((-2.25_f32).to_bits() >> 1) << 32;
         assert_eq!(
             packed_value(PID_REF_ERROR, "PIDPosition_Reference", reference | error),
-            SignalValue::Float64(1.5)
+            DecodedValue::Float64(1.5)
         );
         assert_eq!(
             packed_value(
@@ -1245,7 +1280,7 @@ mod tests {
                 "PIDPosition_ClosedLoopError",
                 reference | error
             ),
-            SignalValue::Float64(-2.25)
+            DecodedValue::Float64(-2.25)
         );
 
         let pid_output = (3_u64 << 2)
@@ -1255,25 +1290,25 @@ mod tests {
             | (2_u64 << 62);
         assert_eq!(
             packed_value(PID_OUTPUT, "ConnectedMotor", pid_output),
-            SignalValue::String("KrakenX44_Integrated".to_owned())
+            DecodedValue::String("KrakenX44_Integrated".into())
         );
         assert_eq!(
             packed_value(PID_OUTPUT, "PIDDutyCycle_DerivativeOutput", pid_output),
-            SignalValue::Float64(-5.0 / 1024.0)
+            DecodedValue::Float64(-5.0 / 1024.0)
         );
         assert_eq!(
             packed_value(PID_OUTPUT, "ClosedLoopSlot", pid_output),
-            SignalValue::Float64(2.0)
+            DecodedValue::Float64(2.0)
         );
 
         let slope = signed_bits(-64, 16) | (5_u64 << 17);
         assert_eq!(
             packed_value(PID_SLOPE, "PIDPosition_ReferenceSlope", slope),
-            SignalValue::Float64(-1.0)
+            DecodedValue::Float64(-1.0)
         );
         assert_eq!(
             packed_value(PID_SLOPE, "MotorOutputStatus", slope),
-            SignalValue::String("RegenBraking".to_owned())
+            DecodedValue::String("RegenBraking".into())
         );
 
         let faults = 0x0280_0300_u64 << 32;
@@ -1285,17 +1320,17 @@ mod tests {
         ] {
             assert_eq!(
                 packed_value(FAULTS, leaf, faults),
-                SignalValue::Float64(1.0),
+                DecodedValue::Float64(1.0),
                 "{leaf}"
             );
         }
         assert_eq!(
             packed_value(FAULTS, "StickyFault_RotorFault2", faults),
-            SignalValue::Float64(0.0)
+            DecodedValue::Float64(0.0)
         );
         assert_eq!(
             packed_value(FAULTS, "StickyFault_RotorFault2", 1_u64 << 58),
-            SignalValue::Float64(1.0)
+            DecodedValue::Float64(1.0)
         );
     }
 
@@ -1423,11 +1458,57 @@ mod tests {
         };
         assert_eq!(
             read("StickyFaultField"),
-            &SignalValue::Float64(0x0280_0300 as f64)
+            &DecodedValue::Float64(0x0280_0300 as f64)
         );
         assert_eq!(
             read("StickyFault_BridgeBrownout"),
-            &SignalValue::Float64(1.0)
+            &DecodedValue::Float64(1.0)
+        );
+    }
+    #[test]
+    fn unselected_fd_response_still_populates_standalone_cache() {
+        let kind = CatalogFrame {
+            group: FrameGroup::Faults,
+            device_id: 9,
+            firmware_full: 0x1a02_0000,
+            is_pro_licensed: true,
+        };
+        let mut decoder = CatalogDecoder::default();
+        let mut updates = std::collections::VecDeque::new();
+        decoder
+            .decode_frame_selected_into(
+                &frame(TALON_FAULTS_BASE | 9, 3, "0000000000038002"),
+                kind,
+                &mut updates,
+                Some(&HashSet::new()),
+            )
+            .unwrap();
+        assert!(updates.is_empty());
+        let raw_id = phoenix_raw_id(FAULTS[0].spn, 9);
+        decoder
+            .decode_frame_selected_into(
+                &frame(TALON_FAULTS_BASE | 9, 1, "0000000000000000"),
+                kind,
+                &mut updates,
+                Some(&HashSet::from([raw_id])),
+            )
+            .unwrap();
+        let mut reference = std::collections::VecDeque::new();
+        CatalogDecoder::default()
+            .decode_frame_into(
+                &frame(TALON_FAULTS_BASE | 9, 3, "0000000000038002"),
+                kind,
+                &mut reference,
+            )
+            .unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].value,
+            reference
+                .iter()
+                .find(|update| update.raw_id == raw_id)
+                .unwrap()
+                .value
         );
     }
 }

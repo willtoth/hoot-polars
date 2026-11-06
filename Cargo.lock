@@ -996,6 +996,8 @@ dependencies = [
  "memmap2",
  "polars",
  "polars-arrow",
+ "polars-core",
+ "polars-parquet",
  "proptest",
  "serde",
  "serde_json",

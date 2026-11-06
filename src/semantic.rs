@@ -179,16 +179,26 @@ pub(crate) struct DecodedUpdateIter<'a> {
     pending: VecDeque<DecodedUpdate>,
     initialized_devices: HashSet<u8>,
     catalog_decoder: catalog::CatalogDecoder,
+    selected: Option<&'a HashSet<u32>>,
 }
 
 impl<'a> DecodedUpdateIter<'a> {
     pub(crate) fn new(frames: FrameIter<'a>, schema: &'a HootSchema) -> Self {
+        Self::new_selected(frames, schema, None)
+    }
+
+    pub(crate) fn new_selected(
+        frames: FrameIter<'a>,
+        schema: &'a HootSchema,
+        selected: Option<&'a HashSet<u32>>,
+    ) -> Self {
         Self {
             frames,
             schema,
             pending: VecDeque::new(),
             initialized_devices: HashSet::new(),
             catalog_decoder: catalog::CatalogDecoder::default(),
+            selected,
         }
     }
 }
@@ -207,17 +217,24 @@ impl Iterator for DecodedUpdateIter<'_> {
             };
             if let Some(kind) = catalog::classify(&frame, self.schema) {
                 let device_id = kind.device_id();
-                if let Err(error) =
-                    self.catalog_decoder
-                        .decode_frame_into(&frame, kind, &mut self.pending)
-                {
+                if let Err(error) = self.catalog_decoder.decode_frame_selected_into(
+                    &frame,
+                    kind,
+                    &mut self.pending,
+                    self.selected,
+                ) {
                     return Some(Err(error));
                 }
                 if self.initialized_devices.insert(device_id) {
-                    self.pending
-                        .push_back(catalog::reset_update(&frame, device_id));
+                    let reset = catalog::reset_update(&frame, device_id);
+                    if self.selected.is_none_or(|ids| ids.contains(&reset.raw_id)) {
+                        self.pending.push_back(reset);
+                    }
                 }
-                return self.pending.pop_front().map(Ok);
+                if let Some(update) = self.pending.pop_front() {
+                    return Some(Ok(update));
+                }
+                continue;
             }
             if frame.record_class != CUSTOM_CLASS {
                 continue;
@@ -243,6 +260,17 @@ impl Iterator for DecodedUpdateIter<'_> {
                 Ok(payload) => payload,
                 Err(error) => return Some(Err(error)),
             };
+            if self
+                .selected
+                .is_some_and(|ids| !ids.contains(&custom.raw_id))
+            {
+                if let Err(error) =
+                    validate_value(signal.signal_type, payload, &frame, custom.raw_id)
+                {
+                    return Some(Err(error));
+                }
+                continue;
+            }
             let value = match decode_value(signal.signal_type, payload, &frame, custom.raw_id) {
                 Ok(value) => value,
                 Err(error) => return Some(Err(error)),
@@ -250,7 +278,7 @@ impl Iterator for DecodedUpdateIter<'_> {
             return Some(Ok(DecodedUpdate {
                 timestamp_us: frame.timestamp_us,
                 raw_id: custom.raw_id,
-                value,
+                value: value.into(),
                 decoded_offset: frame.decoded_offset,
                 compressed_byte_offset: frame.compressed_byte_offset,
             }));
@@ -288,7 +316,7 @@ impl Iterator for UpdateIter<'_> {
                 timestamp_us: update.timestamp_us,
                 raw_id: update.raw_id,
                 name: signal.name.clone(),
-                value: update.value,
+                value: update.value.into(),
                 decoded_offset: update.decoded_offset,
                 compressed_byte_offset: update.compressed_byte_offset,
             })
@@ -456,6 +484,59 @@ fn decode_value(
     }
 }
 
+/// Validate every custom field even when projection suppresses its allocation.
+fn validate_value(
+    signal_type: SignalType,
+    payload: &[u8],
+    frame: &RawFrame,
+    raw_id: u32,
+) -> Result<()> {
+    let invalid = |field, reason: String| HootError::InvalidCustomPayload {
+        decoded_offset: frame.decoded_offset,
+        raw_id,
+        field,
+        reason,
+    };
+    match signal_type {
+        SignalType::Raw | SignalType::BooleanArray => Ok(()),
+        SignalType::Boolean => require_len(payload, 1).map_err(|reason| invalid("boolean", reason)),
+        SignalType::Int64 => require_len(payload, 8).map_err(|reason| invalid("int64", reason)),
+        SignalType::Float32 => require_len(payload, 4).map_err(|reason| invalid("float", reason)),
+        SignalType::Float64 => require_len(payload, 8).map_err(|reason| invalid("double", reason)),
+        SignalType::String => std::str::from_utf8(payload)
+            .map(|_| ())
+            .map_err(|error| invalid("string", error.to_string())),
+        SignalType::Int64Array => {
+            validate_array_width(payload, 8).map_err(|reason| invalid("int64[]", reason))
+        }
+        SignalType::Float32Array => {
+            validate_array_width(payload, 4).map_err(|reason| invalid("float[]", reason))
+        }
+        SignalType::Float64Array => {
+            validate_array_width(payload, 8).map_err(|reason| invalid("double[]", reason))
+        }
+        SignalType::StringArray => {
+            visit_string_array(payload, |_| {}).map_err(|reason| invalid("string[]", reason))
+        }
+        SignalType::Unknown(type_code) => Err(HootError::UnsupportedCustomType {
+            decoded_offset: frame.decoded_offset,
+            raw_id,
+            type_code,
+        }),
+    }
+}
+
+fn validate_array_width(payload: &[u8], width: usize) -> std::result::Result<(), String> {
+    if payload.len().is_multiple_of(width) {
+        Ok(())
+    } else {
+        Err(format!(
+            "payload length {} is not divisible by element width {width}",
+            payload.len()
+        ))
+    }
+}
+
 fn require_len(payload: &[u8], expected: usize) -> std::result::Result<(), String> {
     if payload.len() == expected {
         Ok(())
@@ -474,23 +555,20 @@ fn decode_fixed_array<const WIDTH: usize, T, F>(
 where
     F: Fn([u8; WIDTH]) -> T,
 {
-    if !payload.len().is_multiple_of(WIDTH) {
-        return Err(format!(
-            "payload length {} is not divisible by element width {WIDTH}",
-            payload.len()
-        ));
-    }
+    validate_array_width(payload, WIDTH)?;
     Ok(payload
         .chunks_exact(WIDTH)
         .map(|chunk| decode(chunk.try_into().expect("chunks_exact width")))
         .collect())
 }
 
-fn decode_string_array(payload: &[u8]) -> std::result::Result<Vec<String>, String> {
+fn visit_string_array(
+    payload: &[u8],
+    mut visit: impl FnMut(&str),
+) -> std::result::Result<(), String> {
     let mut offset = 0_usize;
-    let mut values = Vec::new();
+    let mut index = 0;
     while offset < payload.len() {
-        let index = values.len();
         let len = read_u32(payload, &mut offset)? as usize;
         let end = offset
             .checked_add(len)
@@ -500,9 +578,16 @@ fn decode_string_array(payload: &[u8]) -> std::result::Result<Vec<String>, Strin
             .ok_or_else(|| format!("string {index} is truncated"))?;
         let value = std::str::from_utf8(bytes)
             .map_err(|error| format!("string {index} is not UTF-8: {error}"))?;
-        values.push(value.to_owned());
+        visit(value);
+        index += 1;
         offset = end;
     }
+    Ok(())
+}
+
+fn decode_string_array(payload: &[u8]) -> std::result::Result<Vec<String>, String> {
+    let mut values = Vec::new();
+    visit_string_array(payload, |value| values.push(value.to_owned()))?;
     Ok(values)
 }
 
@@ -537,6 +622,129 @@ mod tests {
             dlc_flags: 0,
             payload_delta: Vec::new().into(),
             payload: Vec::new().into(),
+        }
+    }
+
+    #[test]
+    fn empty_projection_preserves_strict_and_lenient_truncated_tail() {
+        let fixture = include_bytes!("../tests/fixtures/synthetic-two-double.hoot");
+        let schema = crate::HootReader::with_options(
+            fixture,
+            crate::DecodeOptions {
+                tail_policy: crate::TailPolicy::Lenient,
+                ..crate::DecodeOptions::default()
+            },
+        )
+        .unwrap()
+        .infer_schema()
+        .unwrap()
+        .schema;
+        let signal = schema
+            .signals()
+            .find(|signal| signal.signal_type == SignalType::Float64)
+            .unwrap();
+        let header = 0xe000_0000_u32 | ((4 * 64 + 8) << 12) | (signal.raw_id >> 16);
+        let mut body = header.to_le_bytes().to_vec();
+        body.extend([0; 5]);
+        body.push(0x80);
+        body.extend(1.0_f64.to_le_bytes());
+        body.extend([0; 3]);
+        let compressed = crate::huffman::encode(&body, true);
+        let selected = HashSet::new();
+        let mut strict = DecodedUpdateIter::new_selected(
+            FrameIter::new(&compressed, 80, crate::TailPolicy::Strict),
+            &schema,
+            Some(&selected),
+        );
+        assert!(strict.next().unwrap().is_err());
+        let mut lenient = DecodedUpdateIter::new_selected(
+            FrameIter::new(&compressed, 80, crate::TailPolicy::Lenient),
+            &schema,
+            Some(&selected),
+        );
+        assert!(lenient.next().is_none());
+    }
+
+    #[test]
+    fn validation_only_rejects_malformed_second_string_array_element() {
+        let frame = frame_with_header(0xe000_0001);
+        let payload = [1, 0, 0, 0, b'a', 1, 0, 0, 0, 0xff];
+        let decoded = decode_value(SignalType::StringArray, &payload, &frame, 0x1ff00).unwrap_err();
+        let validated =
+            validate_value(SignalType::StringArray, &payload, &frame, 0x1ff00).unwrap_err();
+        assert_eq!(decoded.to_string(), validated.to_string());
+        assert!(validated.to_string().contains("string 1 is not UTF-8"));
+    }
+
+    #[test]
+    fn empty_projection_still_reports_malformed_custom_value() {
+        let fixture = include_bytes!("../tests/fixtures/synthetic-two-double.hoot");
+        let schema = crate::HootReader::with_options(
+            fixture,
+            crate::DecodeOptions {
+                tail_policy: crate::TailPolicy::Lenient,
+                ..crate::DecodeOptions::default()
+            },
+        )
+        .unwrap()
+        .infer_schema()
+        .unwrap()
+        .schema;
+        let signal = schema
+            .signals()
+            .find(|signal| signal.signal_type == SignalType::Float64)
+            .unwrap();
+        let index = signal.raw_id >> 16;
+        // Double descriptor declares only one byte: framing is valid, the value is not.
+        let header = 0xe000_0000_u32 | ((4 * 64 + 1) << 12) | index;
+        let mut body = header.to_le_bytes().to_vec();
+        body.extend([0; 5]);
+        body.extend([0x10, 0]);
+        let compressed = crate::huffman::encode(&body, true);
+        let frames = FrameIter::new(&compressed, 80, crate::TailPolicy::Strict);
+        let selected = HashSet::new();
+        let error = DecodedUpdateIter::new_selected(frames, &schema, Some(&selected))
+            .next()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            HootError::InvalidCustomPayload {
+                field: "double",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn validation_only_matches_decoding_errors_for_every_custom_type() {
+        let frame = frame_with_header(0xe000_0001);
+        let types = [
+            SignalType::Raw,
+            SignalType::Boolean,
+            SignalType::Int64,
+            SignalType::Float32,
+            SignalType::Float64,
+            SignalType::String,
+            SignalType::BooleanArray,
+            SignalType::Int64Array,
+            SignalType::Float32Array,
+            SignalType::Float64Array,
+            SignalType::StringArray,
+            SignalType::Unknown(44),
+        ];
+        for signal_type in types {
+            for len in 0..=64 {
+                for byte in [0, 1, 0xff] {
+                    let payload = vec![byte; len];
+                    let decoded = decode_value(signal_type, &payload, &frame, 0x1ff00);
+                    let validated = validate_value(signal_type, &payload, &frame, 0x1ff00);
+                    assert_eq!(
+                        decoded.as_ref().err().map(ToString::to_string),
+                        validated.as_ref().err().map(ToString::to_string)
+                    );
+                }
+            }
         }
     }
 

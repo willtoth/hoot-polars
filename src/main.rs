@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -9,7 +9,8 @@ use hoot_polars::{
 };
 use memmap2::Mmap;
 use polars::io::parquet::write::{BatchedWriter, ParquetCompression, ParquetWriter};
-use polars::prelude::DataFrame;
+use polars::prelude::{CompatLevel, DataFrame, PolarsError, PolarsResult};
+use polars_parquet::write::{CompressedPage, array_to_columns, compress, get_dtype_encoding};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "Native CTRE Phoenix 6 HOOT decoder")]
@@ -47,6 +48,12 @@ enum Command {
         /// Rows per Parquet row group, independent of decoder batch size.
         #[arg(long, default_value_t = 50_000)]
         row_group_rows: usize,
+        /// Overlap decoding and Parquet writing using one queued decoder batch.
+        #[arg(long)]
+        pipeline: bool,
+        /// Write one wide file or a directory of device-grouped tables.
+        #[arg(long, value_enum, default_value_t = Layout::Wide)]
+        layout: Layout,
         /// Export only these exact signal names (repeat for multiple signals).
         #[arg(long = "signal")]
         signals: Vec<String>,
@@ -109,6 +116,12 @@ enum Compression {
     Lz4Raw,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Layout {
+    Wide,
+    Grouped,
+}
+
 impl From<Compression> for ParquetCompression {
     fn from(value: Compression) -> Self {
         match value {
@@ -143,6 +156,8 @@ fn run() -> Result<()> {
             output,
             rows_per_batch,
             row_group_rows,
+            pipeline,
+            layout,
             signals,
             tail,
             reorder_window_us,
@@ -159,7 +174,11 @@ fn run() -> Result<()> {
                 row_group_rows,
                 &signals,
                 options,
-                compression.into(),
+                ExportOptions {
+                    compression: compression.into(),
+                    pipeline,
+                    layout,
+                },
             )
         }
         Command::RepairTail { input, output } => repair_tail(&input, &output),
@@ -385,6 +404,22 @@ fn schema(input: &Path, options: DecodeOptions) -> Result<()> {
     Ok(())
 }
 
+struct ExportOptions {
+    compression: ParquetCompression,
+    pipeline: bool,
+    layout: Layout,
+}
+
+impl From<ParquetCompression> for ExportOptions {
+    fn from(compression: ParquetCompression) -> Self {
+        Self {
+            compression,
+            pipeline: false,
+            layout: Layout::Wide,
+        }
+    }
+}
+
 fn convert(
     input: &Path,
     output: &Path,
@@ -392,14 +427,28 @@ fn convert(
     row_group_rows: usize,
     signals: &[String],
     options: DecodeOptions,
-    compression: ParquetCompression,
+    export: ExportOptions,
 ) -> Result<()> {
     if rows_per_batch == 0 || row_group_rows == 0 {
         return Err(HootError::InvalidArgument(
             "batch and row-group sizes must be greater than zero".to_owned(),
         ));
     }
+    if export.layout == Layout::Grouped && (export.pipeline || !signals.is_empty()) {
+        return Err(HootError::InvalidArgument(
+            "--layout grouped cannot be combined with --pipeline or --signal".to_owned(),
+        ));
+    }
     let prepared = HootParser::prepare_file_with_options(input, options)?;
+    if export.layout == Layout::Grouped {
+        return convert_grouped(
+            &prepared,
+            output,
+            rows_per_batch,
+            row_group_rows,
+            export.compression,
+        );
+    }
     let names = signals.iter().map(String::as_str).collect::<Vec<_>>();
     let projection = if signals.is_empty() {
         prepared.select_all()?
@@ -408,20 +457,25 @@ fn convert(
     };
     let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let temporary = tempfile::NamedTempFile::new_in(parent)?;
-    let writer = ParquetWriter::new(temporary.as_file().try_clone()?)
-        .with_compression(compression)
-        .batched(projection.schema())?;
-    let mut output_groups = ParquetGroups {
+    let writer = ParquetWriter::new(BufWriter::with_capacity(
+        1024 * 1024,
+        temporary.as_file().try_clone()?,
+    ))
+    .with_compression(export.compression)
+    .batched(projection.schema())?;
+    let output_groups = ParquetGroups {
         writer,
         pending: None,
         row_group_rows,
     };
     let mut rows = 0;
-    projection.process_batched(rows_per_batch, |batch| {
-        rows += batch.height();
-        output_groups.push(batch)
+    write_batches(output_groups, export.pipeline, |on_batch| {
+        projection.process_batched(rows_per_batch, |batch| {
+            rows += batch.height();
+            on_batch(batch)
+        })?;
+        Ok(())
     })?;
-    output_groups.finish()?;
     temporary
         .persist(output)
         .map_err(|error| std::io::Error::new(error.error.kind(), error.to_string()))?;
@@ -434,14 +488,191 @@ fn convert(
     Ok(())
 }
 
+fn convert_grouped(
+    prepared: &hoot_polars::PreparedHoot,
+    output: &Path,
+    rows_per_batch: usize,
+    row_group_rows: usize,
+    compression: ParquetCompression,
+) -> Result<()> {
+    // Check before doing expensive work; create_dir below is the authoritative
+    // no-clobber reservation, including races with another process.
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "grouped output already exists",
+            )
+            .into());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staging = tempfile::tempdir_in(parent)?;
+    // Stable schema order gives short filenames independent of batch size;
+    // input-derived group names are metadata only, never filesystem paths.
+    let filenames = prepared
+        .report()
+        .schema
+        .signals()
+        .map(|signal| {
+            signal
+                .device
+                .as_ref()
+                .map_or_else(|| "custom".to_owned(), |device| format!("device/{device}"))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .enumerate()
+        .map(|(index, group)| (group, format!("group-{index:06}.parquet")))
+        .collect::<BTreeMap<_, _>>();
+    let mut writers = BTreeMap::<String, ParquetGroups<BufWriter<File>>>::new();
+    let mut manifest_groups = BTreeMap::new();
+    let mut rows = 0;
+    prepared.process_narrow_batched(rows_per_batch, |batch| {
+        rows += batch.frame.height();
+        let groups = match writers.entry(batch.group.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let filename = filenames.get(&batch.group).ok_or_else(|| {
+                    HootError::Schema("unexpected narrow output group".to_owned())
+                })?;
+                let file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(staging.path().join(filename))?;
+                let writer = ParquetWriter::new(BufWriter::with_capacity(1024 * 1024, file))
+                    .with_compression(compression)
+                    .batched(batch.frame.schema())?;
+                manifest_groups.insert(batch.group, filename.clone());
+                entry.insert(ParquetGroups {
+                    writer,
+                    pending: None,
+                    row_group_rows,
+                })
+            }
+        };
+        groups.push(batch.frame)
+    })?;
+    for groups in writers.into_values() {
+        groups.finish()?;
+    }
+    let manifest = serde_json::json!({
+        "format": "hoot-polars-grouped",
+        "version": 1,
+        "ordering": ["timestamp", "source_sequence"],
+        "groups": manifest_groups,
+    });
+    let mut manifest_file = File::create(staging.path().join("manifest.json"))?;
+    serde_json::to_writer_pretty(&mut manifest_file, &manifest)?;
+    manifest_file.flush()?;
+    drop(manifest_file);
+    let mut files = manifest_groups.values().cloned().collect::<Vec<_>>();
+    files.push("manifest.json".to_owned());
+    publish_grouped(staging.path(), output, &files)?;
+    println!(
+        "wrote {rows} grouped rows in {} tables to {}",
+        manifest_groups.len(),
+        output.display()
+    );
+    Ok(())
+}
+
+// A manifest is the completion marker. Reserve a new directory and create each
+// child exclusively; publish the manifest last. Never remove preexisting data.
+fn publish_grouped(staging: &Path, output: &Path, files: &[String]) -> Result<()> {
+    std::fs::create_dir(output)?;
+    let mut created = Vec::new();
+    let result: Result<()> = (|| {
+        for filename in files {
+            let destination = output.join(filename);
+            if filename == "manifest.json" {
+                // The final name appears only after a complete flushed copy.
+                let mut target = tempfile::NamedTempFile::new_in(output)?;
+                let mut source = File::open(staging.join(filename))?;
+                std::io::copy(&mut source, target.as_file_mut())?;
+                target.as_file_mut().flush()?;
+                target
+                    .persist_noclobber(&destination)
+                    .map_err(|error| error.error)?;
+                created.push(destination);
+                continue;
+            }
+            let mut target = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&destination)?;
+            created.push(destination);
+            let mut source = File::open(staging.join(filename))?;
+            std::io::copy(&mut source, &mut target)?;
+            target.flush()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for file in created.into_iter().rev() {
+            let _ = std::fs::remove_file(file);
+        }
+        let _ = std::fs::remove_dir(output);
+    }
+    result
+}
+
+// Only the writer crosses the thread boundary. Decoding remains on the caller's
+// thread, and the bounded FIFO preserves batch ordering and limits queued data.
+fn write_batches<W, F>(mut groups: ParquetGroups<W>, pipeline: bool, produce: F) -> Result<()>
+where
+    W: Write + Send,
+    F: FnOnce(&mut dyn FnMut(DataFrame) -> Result<()>) -> Result<()>,
+{
+    if !pipeline {
+        produce(&mut |batch| groups.push(batch))?;
+        return groups.finish();
+    }
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let writer = std::thread::Builder::new()
+            .name("parquet-writer".to_owned())
+            .spawn_scoped(scope, move || {
+                for batch in receiver {
+                    groups.push(batch)?;
+                }
+                // Polars finishes the footer and flushes its underlying writer.
+                groups.finish()
+            })?;
+        let decoded = produce(&mut |batch| {
+            sender.send(batch).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "Parquet writer stopped before receiving the next batch",
+                )
+                .into()
+            })
+        });
+        // Disconnect even on decoder failure so the worker cannot wait forever.
+        drop(sender);
+        let written = writer
+            .join()
+            .map_err(|_| std::io::Error::other("Parquet writer thread panicked"))?;
+        // Preserve a concrete writer/flush error instead of the secondary send
+        // error. A decoder error also prevents the temporary file being saved.
+        written?;
+        decoded
+    })
+}
+
 // Coalesce small decoder batches and split oversized batches so Parquet work
 // scales with row groups, while retaining at most one unfinished output group.
-struct ParquetGroups {
-    writer: BatchedWriter<File>,
+struct ParquetGroups<W: Write> {
+    writer: BatchedWriter<W>,
     pending: Option<DataFrame>,
     row_group_rows: usize,
 }
-impl ParquetGroups {
+impl<W: Write> ParquetGroups<W> {
     fn push(&mut self, batch: DataFrame) -> Result<()> {
         let mut offset = 0;
         while offset < batch.height() {
@@ -464,7 +695,7 @@ impl ParquetGroups {
         if let Some(mut batch) = self.pending.take() {
             // BatchedWriter emits groups per aligned chunk; merge chunks first.
             batch.rechunk_mut();
-            self.writer.write_batch(&batch)?;
+            write_parquet_group(&mut self.writer, &batch)?;
         }
         Ok(())
     }
@@ -473,6 +704,87 @@ impl ParquetGroups {
         self.writer.finish()?;
         Ok(())
     }
+}
+
+// Fully encode and compress each column before ordered output. The high-level
+// writer's column iterators otherwise defer much of this work until serial I/O.
+// Retain compressed pages for only the current row group, never the whole log.
+fn write_parquet_group<W: Write>(writer: &mut BatchedWriter<W>, frame: &DataFrame) -> Result<()> {
+    let (schema, fields, encodings, options) = {
+        let file = writer
+            .get_writer()
+            .lock()
+            .map_err(|_| std::io::Error::other("Parquet writer state was poisoned"))?;
+        let schema = file.schema().clone();
+        let encodings = schema
+            .iter_values()
+            .map(|field| get_dtype_encoding(&field.dtype))
+            .collect::<Vec<_>>();
+        (
+            schema,
+            file.parquet_schema().fields().to_vec(),
+            encodings,
+            file.options(),
+        )
+    };
+    for chunk in frame.iter_chunks(CompatLevel::newest(), false) {
+        if chunk.schema() != &schema || chunk.columns().len() != fields.len() {
+            return Err(HootError::Schema(
+                "Parquet row-group schema changed".to_owned(),
+            ));
+        }
+        if chunk.is_empty() {
+            continue;
+        }
+        let encode = |index: usize| -> PolarsResult<Vec<Vec<CompressedPage>>> {
+            array_to_columns(
+                &chunk.columns()[index],
+                fields[index].clone(),
+                options,
+                &encodings[index],
+            )?
+            .into_iter()
+            .map(|pages| {
+                pages
+                    .map(|page| {
+                        compress(page?, Vec::new(), options.compression).map_err(PolarsError::from)
+                    })
+                    .collect()
+            })
+            .collect()
+        };
+        let mut results = std::iter::repeat_with(|| None)
+            .take(fields.len())
+            .collect::<Vec<_>>();
+        let workers = polars_core::runtime::RAYON.current_num_threads();
+        if workers <= 1 || fields.len() <= 1 {
+            for (index, result) in results.iter_mut().enumerate() {
+                *result = Some(encode(index));
+            }
+        } else {
+            let chunk_size = fields.len().div_ceil(workers.saturating_mul(4));
+            polars_core::runtime::RAYON.scope(|scope| {
+                for (chunk_index, slots) in results.chunks_mut(chunk_size).enumerate() {
+                    let encode = &encode;
+                    scope.spawn(move |_| {
+                        for (offset, slot) in slots.iter_mut().enumerate() {
+                            *slot = Some(encode(chunk_index * chunk_size + offset));
+                        }
+                    });
+                }
+            });
+        }
+        // Flatten only after checking results in schema order, keeping the
+        // chosen error and leaf-column ordering independent of scheduling.
+        let mut pages = Vec::new();
+        for result in results {
+            pages.extend(result.ok_or_else(|| {
+                HootError::Schema("Parquet column worker did not complete".to_owned())
+            })??);
+        }
+        writer.write_row_group(chunk.len() as u64, &pages)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -545,7 +857,7 @@ mod tests {
                     group,
                     &[],
                     options,
-                    ParquetCompression::Uncompressed
+                    ParquetCompression::Uncompressed.into()
                 )
                 .is_err()
             );
@@ -559,7 +871,7 @@ mod tests {
                 2,
                 &["absent".to_owned()],
                 options,
-                ParquetCompression::Uncompressed
+                ParquetCompression::Uncompressed.into()
             )
             .is_err()
         );
@@ -571,7 +883,7 @@ mod tests {
             2,
             &["x".to_owned()],
             options,
-            ParquetCompression::Uncompressed,
+            ParquetCompression::Uncompressed.into(),
         )
         .unwrap();
         let frame = ParquetReader::new(File::open(&output).unwrap())
@@ -601,5 +913,344 @@ mod tests {
                 .unwrap()
                 .equals_missing(&empty)
         );
+    }
+    #[test]
+    fn buffered_parquet_finish_propagates_flush_failures() {
+        struct FailingFlush;
+        impl Write for FailingFlush {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("synthetic flush failure"))
+            }
+        }
+        let frame =
+            DataFrame::new(1, vec![Series::new("timestamp".into(), [1_i64]).into()]).unwrap();
+        let writer = ParquetWriter::new(BufWriter::with_capacity(1024, FailingFlush))
+            .batched(frame.schema())
+            .unwrap();
+        let mut groups = ParquetGroups {
+            writer,
+            pending: None,
+            row_group_rows: 3,
+        };
+        groups.push(frame).unwrap();
+        assert!(groups.finish().is_err());
+    }
+
+    #[test]
+    fn pipeline_matches_synchronous_conversion_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.hoot");
+        std::fs::write(
+            &input,
+            include_bytes!("../tests/fixtures/synthetic-two-double.hoot"),
+        )
+        .unwrap();
+        let mut outputs = Vec::new();
+        for pipeline in [false, true] {
+            let output = dir.path().join(format!("output-{pipeline}.parquet"));
+            convert(
+                &input,
+                &output,
+                1,
+                2,
+                &["x".to_owned()],
+                TailMode::Lenient.into(),
+                ExportOptions {
+                    compression: ParquetCompression::Uncompressed,
+                    pipeline,
+                    layout: Layout::Wide,
+                },
+            )
+            .unwrap();
+            outputs.push(std::fs::read(output).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1]);
+    }
+
+    #[test]
+    fn pipeline_preserves_decoder_errors_and_finishes_empty_streams() {
+        let frame = DataFrame::new(
+            0,
+            vec![Series::new("timestamp".into(), Vec::<i64>::new()).into()],
+        )
+        .unwrap();
+        for fail in [false, true] {
+            let mut output = Vec::new();
+            let groups = ParquetGroups {
+                writer: ParquetWriter::new(&mut output)
+                    .batched(frame.schema())
+                    .unwrap(),
+                pending: None,
+                row_group_rows: 3,
+            };
+            let result = write_batches(groups, true, |_| {
+                if fail {
+                    Err(HootError::InvalidArgument(
+                        "synthetic decoder failure".into(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            });
+            if fail {
+                assert!(
+                    matches!(result, Err(HootError::InvalidArgument(message)) if message == "synthetic decoder failure")
+                );
+            } else {
+                result.unwrap();
+                assert!(
+                    ParquetReader::new(std::io::Cursor::new(output))
+                        .finish()
+                        .unwrap()
+                        .equals_missing(&frame)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pipeline_propagates_writer_flush_and_panic_failures() {
+        #[derive(Clone, Copy)]
+        enum Failure {
+            Write,
+            Flush,
+            Panic,
+        }
+        struct FailingWriter(Failure);
+        impl Write for FailingWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                match self.0 {
+                    Failure::Write => Err(std::io::Error::other("synthetic write failure")),
+                    Failure::Panic => panic!("synthetic writer panic"),
+                    Failure::Flush => Ok(data.len()),
+                }
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("synthetic flush failure"))
+            }
+        }
+        let frame =
+            DataFrame::new(1, vec![Series::new("timestamp".into(), [1_i64]).into()]).unwrap();
+        for failure in [Failure::Write, Failure::Flush, Failure::Panic] {
+            let groups = ParquetGroups {
+                writer: ParquetWriter::new(FailingWriter(failure))
+                    .batched(frame.schema())
+                    .unwrap(),
+                pending: None,
+                row_group_rows: 1,
+            };
+            let error = write_batches(groups, true, |send| {
+                // Exceed channel capacity so early writer failure must wake a
+                // blocked sender and allow the worker to be joined.
+                for _ in 0..8 {
+                    send(frame.clone())?;
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            let expected = match failure {
+                Failure::Write => "synthetic write failure",
+                Failure::Flush => "synthetic flush failure",
+                Failure::Panic => "Parquet writer thread panicked",
+            };
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn grouped_conversion_preserves_narrow_values_and_does_not_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.hoot");
+        let output = dir.path().join("grouped");
+        std::fs::write(
+            &input,
+            include_bytes!("../tests/fixtures/synthetic-two-double.hoot"),
+        )
+        .unwrap();
+        let convert_once = || {
+            convert(
+                &input,
+                &output,
+                1,
+                2,
+                &[],
+                TailMode::Lenient.into(),
+                ExportOptions {
+                    compression: ParquetCompression::Uncompressed,
+                    pipeline: false,
+                    layout: Layout::Grouped,
+                },
+            )
+        };
+        convert_once().unwrap();
+        let manifest_bytes = std::fs::read(output.join("manifest.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest["version"], 1);
+        assert_eq!(manifest["groups"]["custom"], "group-000000.parquet");
+        let actual = ParquetReader::new(File::open(output.join("group-000000.parquet")).unwrap())
+            .finish()
+            .unwrap();
+        let prepared =
+            HootParser::prepare_file_with_options(&input, TailMode::Lenient.into()).unwrap();
+        let mut expected = None;
+        prepared
+            .process_narrow_batched(8, |batch| {
+                assert_eq!(batch.group, "custom");
+                expected = Some(batch.frame);
+                Ok(())
+            })
+            .unwrap();
+        assert!(actual.equals_missing(&expected.unwrap()));
+        assert!(actual.column("source_sequence").is_ok());
+        assert!(convert_once().is_err());
+        assert_eq!(
+            std::fs::read(output.join("manifest.json")).unwrap(),
+            manifest_bytes
+        );
+        for (pipeline, signals) in [(true, vec![]), (false, vec!["x".to_owned()])] {
+            let unused = dir.path().join("unused");
+            assert!(
+                convert(
+                    &input,
+                    &unused,
+                    1,
+                    2,
+                    &signals,
+                    TailMode::Lenient.into(),
+                    ExportOptions {
+                        compression: ParquetCompression::Uncompressed,
+                        pipeline,
+                        layout: Layout::Grouped,
+                    }
+                )
+                .is_err()
+            );
+            assert!(!unused.exists());
+        }
+    }
+
+    #[test]
+    fn grouped_publication_cleans_partial_output_and_preserves_existing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let output = dir.path().join("output");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join("first.parquet"), b"synthetic").unwrap();
+        assert!(
+            publish_grouped(
+                &staging,
+                &output,
+                &["first.parquet".to_owned(), "manifest.json".to_owned()]
+            )
+            .is_err()
+        );
+        assert!(!output.exists());
+        std::fs::create_dir(&output).unwrap();
+        assert!(publish_grouped(&staging, &output, &[]).is_err());
+        assert!(output.is_dir());
+        std::fs::remove_dir(&output).unwrap();
+        std::fs::write(&output, b"keep").unwrap();
+        assert!(publish_grouped(&staging, &output, &[]).is_err());
+        assert_eq!(std::fs::read(output).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn grouped_publication_finishes_manifest_and_removes_temporary_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        let output = dir.path().join("output");
+        std::fs::create_dir(&staging).unwrap();
+        let bytes = br#"{"version":1,"groups":{}}"#;
+        std::fs::write(staging.join("manifest.json"), bytes).unwrap();
+        publish_grouped(&staging, &output, &["manifest.json".to_owned()]).unwrap();
+        assert_eq!(std::fs::read(output.join("manifest.json")).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(output).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn eager_parquet_matches_default_for_supported_column_types() {
+        fn list(name: &str, values: Series) -> Series {
+            Series::new(
+                name.into(),
+                vec![
+                    Some(values.clone()),
+                    None,
+                    Some(values.slice(0, 0)),
+                    Some(values),
+                ],
+            )
+        }
+        let mut frame = DataFrame::new(
+            4,
+            vec![
+                Series::new("timestamp".into(), [1_i64, 2, 3, 4]).into(),
+                Series::new("bool".into(), [Some(true), None, Some(false), Some(true)]).into(),
+                Series::new("int".into(), [Some(-3_i64), None, Some(0), Some(7)]).into(),
+                Series::new("float".into(), [Some(-1.5_f32), None, Some(0.0), Some(3.5)]).into(),
+                Series::new(
+                    "double".into(),
+                    [Some(-1.5_f64), None, Some(0.0), Some(3.5)],
+                )
+                .into(),
+                Series::new(
+                    "string".into(),
+                    [Some(""), None, Some("telemetry"), Some("µ")],
+                )
+                .into(),
+                list("bools", Series::new("".into(), [true, false])).into(),
+                list("ints", Series::new("".into(), [-1_i64, 3])).into(),
+                list("floats", Series::new("".into(), [-1.0_f32, 3.0])).into(),
+                list("doubles", Series::new("".into(), [-1.0_f64, 3.0])).into(),
+                list("strings", Series::new("".into(), ["a", "b"])).into(),
+            ],
+        )
+        .unwrap();
+        frame.rechunk_mut();
+        for compression in [
+            ParquetCompression::Uncompressed,
+            ParquetCompression::Zstd(None),
+        ] {
+            let mut baseline = Vec::new();
+            let mut eager = Vec::new();
+            let mut writer = ParquetWriter::new(&mut baseline)
+                .with_compression(compression)
+                .batched(frame.schema())
+                .unwrap();
+            writer.write_batch(&frame).unwrap();
+            writer.finish().unwrap();
+            drop(writer);
+            let mut writer = ParquetWriter::new(&mut eager)
+                .with_compression(compression)
+                .batched(frame.schema())
+                .unwrap();
+            write_parquet_group(&mut writer, &frame).unwrap();
+            writer.finish().unwrap();
+            drop(writer);
+            assert_eq!(baseline, eager);
+            assert!(
+                ParquetReader::new(std::io::Cursor::new(eager))
+                    .finish()
+                    .unwrap()
+                    .equals_missing(&frame)
+            );
+        }
+    }
+
+    #[test]
+    fn eager_parquet_rejects_changed_schema_before_encoding() {
+        let expected =
+            DataFrame::new(1, vec![Series::new("value".into(), [1_i64]).into()]).unwrap();
+        let changed = DataFrame::new(1, vec![Series::new("value".into(), ["a"]).into()]).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = ParquetWriter::new(&mut bytes)
+            .batched(expected.schema())
+            .unwrap();
+        assert!(matches!(
+            write_parquet_group(&mut writer, &changed),
+            Err(HootError::Schema(_))
+        ));
     }
 }

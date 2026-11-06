@@ -119,6 +119,29 @@ impl<'a> HootReader<'a> {
         semantic::UpdateIter::new(self.inline_frames(), schema)
     }
 
+    pub(crate) fn decoded_updates_selected<'b>(
+        &'b self,
+        schema: &'b HootSchema,
+        selected: &'b std::collections::HashSet<u32>,
+    ) -> impl Iterator<Item = Result<model::DecodedUpdate>> + 'b {
+        // Only bypass per-field filtering for an exact complete schema selection.
+        // Unsupported or omitted IDs keep the validation-only projection path.
+        let complete_selection = selected.len() == schema.len()
+            && schema
+                .signals()
+                .all(|signal| selected.contains(&signal.raw_id));
+        semantic::DecodedUpdateIter::new_selected(
+            self.inline_frames(),
+            schema,
+            if complete_selection {
+                None
+            } else {
+                Some(selected)
+            },
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn decoded_updates<'b>(
         &'b self,
         schema: &'b HootSchema,
@@ -131,6 +154,41 @@ impl<'a> HootReader<'a> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn projected_updates_match_filtering_and_empty_selection_reaches_end() {
+        let data = include_bytes!("../tests/fixtures/synthetic-two-double.hoot");
+        let reader = HootReader::with_options(
+            data,
+            DecodeOptions {
+                tail_policy: TailPolicy::Lenient,
+                ..DecodeOptions::default()
+            },
+        )
+        .unwrap();
+        let schema = reader.infer_schema().unwrap().schema;
+        let all = reader
+            .decoded_updates(&schema)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let selected = std::collections::HashSet::from([all[0].raw_id]);
+        let projected = reader
+            .decoded_updates_selected(&schema, &selected)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            projected,
+            all.into_iter()
+                .filter(|update| selected.contains(&update.raw_id))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            reader
+                .decoded_updates_selected(&schema, &std::collections::HashSet::new())
+                .next()
+                .is_none()
+        );
+    }
 
     #[test]
     fn arbitrary_short_inputs_are_checked() {

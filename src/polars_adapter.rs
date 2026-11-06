@@ -8,13 +8,16 @@ use std::sync::Arc;
 
 use memmap2::Mmap;
 use polars::prelude::{
-    BooleanChunked, ChunkedArray, DataFrame, DataType, Field, Float32Type, Float64Type, Int64Type,
-    IntoSeries, NamedFrom, PolarsNumericType, Schema, Series,
+    BooleanChunked, ChunkedArray, Column, DataFrame, DataType, Field, Float32Type, Float64Type,
+    Int64Type, IntoSeries, NamedFrom, NewChunkedArray, PolarsNumericType, Schema, Series,
+    StringChunked,
 };
 use polars_arrow::{array::BooleanArray, bitmap::MutableBitmap, datatypes::ArrowDataType};
 
 use crate::error::{HootError, Result};
-use crate::model::{DecodedUpdate, HootSchema, SignalInfo, SignalType, SignalValue};
+use crate::model::{
+    DecodedUpdate, DecodedValue as SignalValue, HootSchema, SignalInfo, SignalType,
+};
 use crate::{DecodeOptions, HootHeader, HootReader, SchemaReport, TailPolicy};
 
 /// Compatibility facade for native HOOT-to-Polars conversion.
@@ -404,9 +407,13 @@ fn dataframe_from_reader(
     selection: Option<&[&str]>,
 ) -> Result<DataFrame> {
     let signals: Arc<[SignalInfo]> = supported_signals(schema, selection)?.into();
+    let selected = signals
+        .iter()
+        .map(|signal| signal.raw_id)
+        .collect::<HashSet<_>>();
     let mut reorder = ReorderBuffer::new(&signals, options)?;
     let mut rows = SparseBatch::new(Arc::clone(&signals), 4096);
-    for update in reader.decoded_updates(schema) {
+    for update in reader.decoded_updates_selected(schema, &selected) {
         let update = update?;
         reorder.accept(update)?;
         while let Some((timestamp, values)) = reorder.pop_ready(false) {
@@ -450,9 +457,13 @@ fn stream_batches<F>(
 where
     F: FnMut(DataFrame) -> Result<()>,
 {
+    let selected = signals
+        .iter()
+        .map(|signal| signal.raw_id)
+        .collect::<HashSet<_>>();
     let mut reorder = ReorderBuffer::new(&signals, options)?;
     let mut rows = SparseBatch::new(Arc::clone(&signals), rows_per_batch);
-    for update in reader.decoded_updates(_schema) {
+    for update in reader.decoded_updates_selected(_schema, &selected) {
         let update = update?;
         reorder.accept(update)?;
         while let Some((timestamp, values)) = reorder.pop_ready(false) {
@@ -496,6 +507,10 @@ fn stream_narrow_batches<F>(
 where
     F: FnMut(NarrowBatch) -> Result<()>,
 {
+    let selected = signals
+        .iter()
+        .map(|signal| signal.raw_id)
+        .collect::<HashSet<_>>();
     let groups = NarrowGroups::new(signals);
     let mut reorder = NarrowReorderBuffer::new(&groups, options)?;
     let mut batches = groups
@@ -504,7 +519,7 @@ where
         .map(|group| NarrowSparseBatch::new(Arc::clone(&group.signals), rows_per_batch))
         .collect::<Vec<_>>();
 
-    for update in reader.decoded_updates(schema) {
+    for update in reader.decoded_updates_selected(schema, &selected) {
         reorder.accept(update?)?;
         while let Some(row) = reorder.pop_ready(false) {
             push_narrow_row(&groups, &mut batches, rows_per_batch, row, on_batch)?;
@@ -635,9 +650,7 @@ impl NarrowSparseBatch {
         let mut columns = Vec::with_capacity(self.signals.len() + 2);
         columns.push(Series::new("timestamp".into(), self.timestamps).into());
         columns.push(Series::new("source_sequence".into(), self.source_sequences).into());
-        for (signal, values) in self.signals.iter().zip(self.columns) {
-            columns.push(build_sparse_series(signal, values, height)?.into());
-        }
+        columns.extend(build_sparse_columns(&self.signals, self.columns, height)?);
         Ok(DataFrame::new(height, columns)?)
     }
 }
@@ -905,9 +918,7 @@ impl SparseBatch {
         let height = self.timestamps.len();
         let mut columns = Vec::with_capacity(self.signals.len() + 1);
         columns.push(Series::new("timestamp".into(), self.timestamps).into());
-        for (signal, values) in self.signals.iter().zip(self.columns) {
-            columns.push(build_sparse_series(signal, values, height)?.into());
-        }
+        columns.extend(build_sparse_columns(&self.signals, self.columns, height)?);
         Ok(DataFrame::new(height, columns)?)
     }
 }
@@ -1004,6 +1015,45 @@ impl ReorderBuffer {
         }
         Ok(())
     }
+}
+
+// Each worker owns complete columns; result slots preserve schema and error order.
+fn build_sparse_columns(
+    signals: &[SignalInfo],
+    mut values: Vec<Vec<(usize, SignalValue)>>,
+    height: usize,
+) -> Result<Vec<Column>> {
+    let workers = polars_core::runtime::RAYON.current_num_threads();
+    if workers <= 1 || signals.len() < 8 || height < 4096 {
+        return signals
+            .iter()
+            .zip(values)
+            .map(|(signal, values)| build_sparse_series(signal, values, height).map(Into::into))
+            .collect();
+    }
+    let mut results: Vec<Option<Result<Column>>> = std::iter::repeat_with(|| None)
+        .take(signals.len())
+        .collect();
+    let chunk_size = signals.len().div_ceil(workers.saturating_mul(4));
+    polars_core::runtime::RAYON.scope(|scope| {
+        for ((signals, values), results) in signals
+            .chunks(chunk_size)
+            .zip(values.chunks_mut(chunk_size))
+            .zip(results.chunks_mut(chunk_size))
+        {
+            scope.spawn(move |_| {
+                for ((signal, values), result) in signals.iter().zip(values).zip(results) {
+                    *result = Some(
+                        build_sparse_series(signal, std::mem::take(values), height).map(Into::into),
+                    );
+                }
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.expect("column worker completed"))
+        .collect()
 }
 
 fn build_sparse_series(
@@ -1137,13 +1187,14 @@ fn build_series(
                 _ => None,
             })?,
         ),
-        SignalType::String => Series::new(
-            name,
-            typed_values(values, |value| match value {
+        SignalType::String => {
+            let strings = typed_values(values, |value| match value {
                 SignalValue::String(value) => Some(value),
                 _ => None,
-            })?,
-        ),
+            })?;
+            StringChunked::from_iter_options(name, strings.iter().map(|value| value.as_deref()))
+                .into_series()
+        }
         SignalType::BooleanArray => {
             list_series(name, values, DataType::Boolean, |value| match value {
                 SignalValue::BooleanArray(value) => Some(Series::new("".into(), value)),
@@ -1529,6 +1580,38 @@ mod tests {
     }
 
     #[test]
+    fn parallel_columns_preserve_values_schema_and_first_error() {
+        let mut signals = (0..16)
+            .map(|id| test_signal(id, SignalType::Int64))
+            .collect::<Vec<_>>();
+        let make_values = || {
+            (0..16)
+                .map(|id| {
+                    vec![
+                        (id as usize, SignalValue::Int64(id)),
+                        (4095, SignalValue::Int64(-id)),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = signals
+            .iter()
+            .zip(make_values())
+            .map(|(signal, values)| build_sparse_series(signal, values, 4096).unwrap().into())
+            .collect::<Vec<Column>>();
+        let actual = build_sparse_columns(&signals, make_values(), 4096).unwrap();
+        assert!(
+            DataFrame::new(4096, actual)
+                .unwrap()
+                .equals_missing(&DataFrame::new(4096, expected).unwrap())
+        );
+        signals[2].signal_type = SignalType::Unknown(255);
+        signals[5].signal_type = SignalType::Boolean;
+        let error = build_sparse_columns(&signals, make_values(), 4096).unwrap_err();
+        assert!(error.to_string().contains("unsupported column type"));
+    }
+
+    #[test]
     fn sparse_columns_preserve_every_type_nulls_and_empty_batches() {
         let cases = [
             (SignalType::Raw, SignalValue::Raw(vec![0, 255, 65])),
@@ -1536,7 +1619,7 @@ mod tests {
             (SignalType::Int64, SignalValue::Int64(-9)),
             (SignalType::Float32, SignalValue::Float32(1.5)),
             (SignalType::Float64, SignalValue::Float64(2.5)),
-            (SignalType::String, SignalValue::String("text".to_owned())),
+            (SignalType::String, SignalValue::String("text".into())),
             (
                 SignalType::BooleanArray,
                 SignalValue::BooleanArray(vec![true, false]),

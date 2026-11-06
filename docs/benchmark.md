@@ -37,10 +37,19 @@ Record the following without identifying the input:
 - wall-clock time and peak resident memory;
 - batch size, reorder window, and compression settings.
 - Parquet row-group size and any selected signal projection.
+- whether `--pipeline` or `--layout grouped` was used;
+- the Polars thread count (`POLARS_MAX_THREADS`), if overridden.
 
 Use `--row-group-rows` to vary output group size independently of
 `--rows-per-batch`. Compare complete output tables when changing batching;
 Parquet byte representations can differ even when the logical values agree.
 Compare projected output only against the same selected signals and timestamps.
+
+Use one untimed warm-up and repeated measured runs, with no concurrent builds
+or other benchmarks. Report the median alongside peak memory. `--pipeline`
+trades extra queued-batch memory for overlap. `--layout grouped` changes the
+physical tables: verify the manifest, each signal's values and null placement
+at its timestamps, and source ordering against the wide result. Its row count
+is not directly comparable to the wide table's row count.
 
 Benchmark output belongs under `target/` and must not be committed.

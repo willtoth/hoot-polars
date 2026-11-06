@@ -215,6 +215,58 @@ pub enum SignalValue {
     StringArray(Vec<String>),
 }
 
+/// Adapter values borrow catalog text while retaining owned custom payloads.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum DecodedValue {
+    Raw(Vec<u8>),
+    Boolean(bool),
+    Int64(i64),
+    Float32(f32),
+    Float64(f64),
+    String(std::borrow::Cow<'static, str>),
+    BooleanArray(Vec<bool>),
+    Int64Array(Vec<i64>),
+    Float32Array(Vec<f32>),
+    Float64Array(Vec<f64>),
+    StringArray(Vec<String>),
+}
+
+impl From<SignalValue> for DecodedValue {
+    fn from(value: SignalValue) -> Self {
+        match value {
+            SignalValue::Raw(value) => Self::Raw(value),
+            SignalValue::Boolean(value) => Self::Boolean(value),
+            SignalValue::Int64(value) => Self::Int64(value),
+            SignalValue::Float32(value) => Self::Float32(value),
+            SignalValue::Float64(value) => Self::Float64(value),
+            SignalValue::String(value) => Self::String(value.into()),
+            SignalValue::BooleanArray(value) => Self::BooleanArray(value),
+            SignalValue::Int64Array(value) => Self::Int64Array(value),
+            SignalValue::Float32Array(value) => Self::Float32Array(value),
+            SignalValue::Float64Array(value) => Self::Float64Array(value),
+            SignalValue::StringArray(value) => Self::StringArray(value),
+        }
+    }
+}
+
+impl From<DecodedValue> for SignalValue {
+    fn from(value: DecodedValue) -> Self {
+        match value {
+            DecodedValue::Raw(value) => Self::Raw(value),
+            DecodedValue::Boolean(value) => Self::Boolean(value),
+            DecodedValue::Int64(value) => Self::Int64(value),
+            DecodedValue::Float32(value) => Self::Float32(value),
+            DecodedValue::Float64(value) => Self::Float64(value),
+            DecodedValue::String(value) => Self::String(value.into_owned()),
+            DecodedValue::BooleanArray(value) => Self::BooleanArray(value),
+            DecodedValue::Int64Array(value) => Self::Int64Array(value),
+            DecodedValue::Float32Array(value) => Self::Float32Array(value),
+            DecodedValue::Float64Array(value) => Self::Float64Array(value),
+            DecodedValue::StringArray(value) => Self::StringArray(value),
+        }
+    }
+}
+
 /// Compact semantic update used by ingestion adapters. Signal names remain in
 /// the companion schema so high-volume conversion does not allocate a new
 /// owned name for every observed value.
@@ -222,7 +274,7 @@ pub enum SignalValue {
 pub(crate) struct DecodedUpdate {
     pub timestamp_us: i64,
     pub raw_id: u32,
-    pub value: SignalValue,
+    pub value: DecodedValue,
     pub decoded_offset: u64,
     pub compressed_byte_offset: u64,
 }
