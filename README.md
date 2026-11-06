@@ -93,6 +93,8 @@ See [compatibility](docs/compatibility.md) for the supported boundary and
 
 ## Tests and local data
 
+Development uses Rust 1.96.0 (selected by `rust-toolchain.toml`) and Polars 0.55.2.
+
 Normal tests are hermetic and use generated data. A small synthetic fixture is
 kept under `tests/fixtures/`. The ignored external-input test accepts an
 authorized local `.hoot` path through `HOOT_TEST_INPUT`; robot logs and derived

@@ -1,6 +1,6 @@
 # Third-party notices
 
-This inventory was generated from the complete `Cargo.lock` dependency graph on 2026-08-27. The project does not relicense any dependency; each package remains governed by the license shown below and by the license files distributed with that package.
+This inventory was generated from the complete `Cargo.lock` dependency graph on 2026-11-06. The project does not relicense any dependency; each package remains governed by the license shown below and by the license files distributed with that package.
 
 Publishing a compiled binary may require bundling the corresponding copyright notices and full license texts. Release maintainers must regenerate and verify this inventory whenever `Cargo.lock` changes and must include any notices required by the dependency packages in the binary distribution.
 
@@ -8,9 +8,9 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | --- | --- | --- | --- |
 | `adler2` | `2.0.1` | 0BSD OR MIT OR Apache-2.0 | [source](https://github.com/oyvindln/adler2) |
 | `aho-corasick` | `1.1.5` | Unlicense OR MIT | [source](https://github.com/BurntSushi/aho-corasick) |
-| `allocator-api2` | `0.2.21` | MIT OR Apache-2.0 | [source](https://github.com/zakarumych/allocator-api2) |
 | `alloc-no-stdlib` | `2.0.4` | BSD-3-Clause | [source](https://github.com/dropbox/rust-alloc-no-stdlib) |
 | `alloc-stdlib` | `0.2.4` | BSD-3-Clause | [source](https://github.com/dropbox/rust-alloc-no-stdlib) |
+| `allocator-api2` | `0.2.21` | MIT OR Apache-2.0 | [source](https://github.com/zakarumych/allocator-api2) |
 | `android_system_properties` | `0.1.6` | MIT OR Apache-2.0 | [source](https://github.com/nical/android_system_properties) |
 | `anstream` | `1.0.0` | MIT OR Apache-2.0 | [source](https://github.com/rust-cli/anstyle.git) |
 | `anstyle` | `1.0.14` | MIT OR Apache-2.0 | [source](https://github.com/rust-cli/anstyle.git) |
@@ -25,17 +25,17 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `async-stream` | `0.3.6` | MIT | [source](https://github.com/tokio-rs/async-stream) |
 | `async-stream-impl` | `0.3.6` | MIT | [source](https://github.com/tokio-rs/async-stream) |
 | `async-trait` | `0.1.92` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/async-trait) |
-| `atoi_simd` | `0.16.1` | MIT OR Apache-2.0 | [source](https://github.com/RoDmitry/atoi_simd) |
+| `atoi_simd` | `0.18.1` | MIT OR Apache-2.0 | [source](https://github.com/RoDmitry/atoi_simd) |
 | `atomic-waker` | `1.1.2` | Apache-2.0 OR MIT | [source](https://github.com/smol-rs/atomic-waker) |
 | `autocfg` | `1.5.1` | Apache-2.0 OR MIT | [source](https://github.com/cuviper/autocfg) |
 | `base64` | `0.22.1` | MIT OR Apache-2.0 | [source](https://github.com/marshallpierce/rust-base64) |
 | `bincode` | `2.0.1` | MIT | [source](https://github.com/bincode-org/bincode) |
 | `bincode_derive` | `2.0.1` | MIT | [source](https://github.com/bincode-org/bincode) |
-| `bitflags` | `2.13.1` | MIT OR Apache-2.0 | [source](https://github.com/bitflags/bitflags) |
 | `bit-set` | `0.8.0` | Apache-2.0 OR MIT | [source](https://github.com/contain-rs/bit-set) |
 | `bit-vec` | `0.8.0` | Apache-2.0 OR MIT | [source](https://github.com/contain-rs/bit-vec) |
+| `bitflags` | `2.13.1` | MIT OR Apache-2.0 | [source](https://github.com/bitflags/bitflags) |
 | `blake3` | `1.8.7` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | [source](https://github.com/BLAKE3-team/BLAKE3) |
-| `block-buffer` | `0.10.4` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/utils) |
+| `block-buffer` | `0.12.1` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/utils) |
 | `boxcar` | `0.2.14` | MIT | [source](https://github.com/ibraheemdev/boxcar) |
 | `brotli` | `8.0.4` | BSD-3-Clause AND MIT | [source](https://github.com/dropbox/rust-brotli) |
 | `brotli-decompressor` | `5.0.3` | BSD-3-Clause/MIT | [source](https://github.com/dropbox/rust-brotli-decompressor) |
@@ -45,8 +45,8 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `bytes` | `1.12.1` | MIT | [source](https://github.com/tokio-rs/bytes) |
 | `castaway` | `0.2.4` | MIT | [source](https://github.com/sagebind/castaway) |
 | `cc` | `1.4.4` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/cc-rs) |
-| `cfg_aliases` | `0.2.2` | MIT | [source](https://github.com/katharostech/cfg_aliases) |
 | `cfg-if` | `1.0.4` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/cfg-if) |
+| `cfg_aliases` | `0.2.2` | MIT | [source](https://github.com/katharostech/cfg_aliases) |
 | `chacha20` | `0.10.1` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/stream-ciphers) |
 | `chrono` | `0.4.45` | MIT OR Apache-2.0 | [source](https://github.com/chronotope/chrono) |
 | `chrono-tz` | `0.10.4` | MIT OR Apache-2.0 | [source](https://github.com/chronotope/chrono-tz) |
@@ -58,10 +58,10 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `comfy-table` | `7.2.2` | MIT | [source](https://github.com/nukesor/comfy-table) |
 | `compact_str` | `0.9.1` | MIT | [source](https://github.com/ParkMyCar/compact_str) |
 | `concurrent-queue` | `2.5.0` | Apache-2.0 OR MIT | [source](https://github.com/smol-rs/concurrent-queue) |
+| `const-oid` | `0.10.2` | Apache-2.0 OR MIT | [source](https://github.com/RustCrypto/formats) |
 | `constant_time_eq` | `0.4.2` | CC0-1.0 OR MIT-0 OR Apache-2.0 | [source](https://github.com/cesarb/constant_time_eq) |
 | `core-foundation` | `0.10.1` | MIT OR Apache-2.0 | [source](https://github.com/servo/core-foundation-rs) |
 | `core-foundation-sys` | `0.8.7` | MIT OR Apache-2.0 | [source](https://github.com/servo/core-foundation-rs) |
-| `cpufeatures` | `0.2.17` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/utils) |
 | `cpufeatures` | `0.3.0` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/utils) |
 | `crc32fast` | `1.5.1` | MIT OR Apache-2.0 | [source](https://github.com/srijs/rust-crc32fast) |
 | `crossbeam-channel` | `0.5.16` | MIT OR Apache-2.0 | [source](https://github.com/crossbeam-rs/crossbeam) |
@@ -71,9 +71,11 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `crossbeam-utils` | `0.8.22` | MIT OR Apache-2.0 | [source](https://github.com/crossbeam-rs/crossbeam) |
 | `crossterm` | `0.29.0` | MIT | [source](https://github.com/crossterm-rs/crossterm) |
 | `crossterm_winapi` | `0.9.1` | MIT | [source](https://github.com/crossterm-rs/crossterm-winapi) |
-| `crypto-common` | `0.1.7` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/traits) |
+| `crunchy` | `0.2.4` | MIT | [source](https://github.com/eira-fransham/crunchy) |
+| `crypto-common` | `0.2.2` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/traits) |
 | `debug_unsafe` | `0.1.4` | MIT OR Apache-2.0 | [source](https://github.com/RoDmitry/debug_unsafe) |
-| `digest` | `0.10.7` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/traits) |
+| `digest` | `0.11.3` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/traits) |
+| `digest-io` | `0.1.0` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/utils) |
 | `displaydoc` | `0.2.7` | MIT OR Apache-2.0 | [source](https://github.com/yaahc/displaydoc) |
 | `document-features` | `0.2.12` | MIT OR Apache-2.0 | [source](https://github.com/slint-ui/document-features) |
 | `dyn-clone` | `1.0.20` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/dyn-clone) |
@@ -90,8 +92,9 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `flate2` | `1.1.9` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/flate2-rs) |
 | `fnv` | `1.0.7` | Apache-2.0 / MIT | [source](https://github.com/servo/rust-fnv) |
 | `foldhash` | `0.1.5` | Zlib | [source](https://github.com/orlp/foldhash) |
+| `foldhash` | `0.2.0` | Zlib | [source](https://github.com/orlp/foldhash) |
 | `form_urlencoded` | `1.2.2` | MIT OR Apache-2.0 | [source](https://github.com/servo/rust-url) |
-| `fs4` | `0.13.1` | MIT OR Apache-2.0 | [source](https://github.com/al8n/fs4-rs) |
+| `fs4` | `1.1.0` | MIT OR Apache-2.0 | [source](https://github.com/al8n/fs4) |
 | `futures` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/futures-rs) |
 | `futures-channel` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/futures-rs) |
 | `futures-core` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/futures-rs) |
@@ -101,22 +104,23 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `futures-sink` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/futures-rs) |
 | `futures-task` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/futures-rs) |
 | `futures-util` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/futures-rs) |
-| `generic-array` | `0.14.7` | MIT | [source](https://github.com/fizyk20/generic-array.git) |
 | `getrandom` | `0.2.17` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/getrandom) |
 | `getrandom` | `0.3.4` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/getrandom) |
 | `getrandom` | `0.4.3` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/getrandom) |
 | `glob` | `0.3.4` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/glob) |
 | `h2` | `0.4.19` | MIT | [source](https://github.com/hyperium/h2) |
+| `half` | `2.7.1` | MIT OR Apache-2.0 | [source](https://github.com/VoidStarKat/half-rs) |
 | `hashbrown` | `0.15.5` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/hashbrown) |
 | `hashbrown` | `0.17.1` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/hashbrown) |
 | `heck` | `0.5.0` | MIT OR Apache-2.0 | [source](https://github.com/withoutboats/heck) |
 | `hex` | `0.4.3` | MIT OR Apache-2.0 | [source](https://github.com/KokaKiwi/rust-hex) |
 | `home` | `0.5.12` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/cargo) |
 | `http` | `1.5.0` | MIT OR Apache-2.0 | [source](https://github.com/hyperium/http) |
-| `httparse` | `1.10.1` | MIT OR Apache-2.0 | [source](https://github.com/seanmonstar/httparse) |
 | `http-body` | `1.1.0` | MIT | [source](https://github.com/hyperium/http-body) |
 | `http-body-util` | `0.1.5` | MIT | [source](https://github.com/hyperium/http-body) |
+| `httparse` | `1.10.1` | MIT OR Apache-2.0 | [source](https://github.com/seanmonstar/httparse) |
 | `humantime` | `2.4.0` | MIT OR Apache-2.0 | [source](https://github.com/chronotope/humantime) |
+| `hybrid-array` | `0.4.15` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/hybrid-array) |
 | `hyper` | `1.11.0` | MIT | [source](https://github.com/hyperium/hyper) |
 | `hyper-rustls` | `0.27.9` | Apache-2.0 OR ISC OR MIT | [source](https://github.com/rustls/hyper-rustls) |
 | `hyper-util` | `0.1.20` | MIT | [source](https://github.com/hyperium/hyper-util) |
@@ -153,9 +157,13 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `miniz_oxide` | `0.8.9` | MIT OR Zlib OR Apache-2.0 | [source](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) |
 | `mio` | `1.2.2` | MIT | [source](https://github.com/tokio-rs/mio) |
 | `now` | `0.1.3` | MIT | [source](https://github.com/Kilerd/now) |
+| `ntapi` | `0.4.3` | Apache-2.0 OR MIT | [source](https://github.com/MSxDOS/ntapi) |
+| `num-derive` | `0.4.2` | MIT OR Apache-2.0 | [source](https://github.com/rust-num/num-derive) |
 | `num-traits` | `0.2.19` | MIT OR Apache-2.0 | [source](https://github.com/rust-num/num-traits) |
+| `objc2-core-foundation` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | [source](https://github.com/madsmtm/objc2) |
+| `objc2-io-kit` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | [source](https://github.com/madsmtm/objc2) |
 | `object` | `0.39.1` | Apache-2.0 OR MIT | [source](https://github.com/gimli-rs/object) |
-| `object_store` | `0.12.5` | MIT/Apache-2.0 | [source](https://github.com/apache/arrow-rs-object-store) |
+| `object_store` | `0.13.2` | MIT/Apache-2.0 | [source](https://github.com/apache/arrow-rs-object-store) |
 | `once_cell` | `1.21.4` | MIT OR Apache-2.0 | [source](https://github.com/matklad/once_cell) |
 | `once_cell_polyfill` | `1.70.2` | MIT OR Apache-2.0 | [source](https://github.com/polyfill-rs/once_cell_polyfill) |
 | `openssl-probe` | `0.2.1` | MIT OR Apache-2.0 | [source](https://github.com/rustls/openssl-probe) |
@@ -168,44 +176,50 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `pin-project-lite` | `0.2.17` | Apache-2.0 OR MIT | [source](https://github.com/taiki-e/pin-project-lite) |
 | `pkg-config` | `0.3.34` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/pkg-config-rs) |
 | `planus` | `1.1.1` | MIT/Apache-2.0 | [source](https://github.com/planus-org/planus) |
-| `polars` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-arrow` | `0.51.0` | MIT AND Apache-2.0 | [source](https://github.com/pola-rs/polars) |
+| `polars` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-arrow` | `0.55.2` | MIT AND Apache-2.0 | [source](https://github.com/pola-rs/polars) |
 | `polars-arrow-format` | `0.2.1` | Apache-2.0 | [source](https://github.com/pola-rs/arrow-format) |
-| `polars-compute` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-core` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-dtype` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-error` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-expr` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-io` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-lazy` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-mem-engine` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-ops` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-parquet` | `0.51.0` | MIT AND Apache-2.0 | [source](https://github.com/pola-rs/polars) |
+| `polars-async` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-buffer` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-compute` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-config` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-core` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-dtype` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-error` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-expr` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-io` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-lazy` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-mem-engine` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-ooc` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-ops` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-parquet` | `0.55.2` | MIT AND Apache-2.0 | [source](https://github.com/pola-rs/polars) |
 | `polars-parquet-format` | `0.1.0` | MIT AND Apache-2.0 | [source](https://github.com/pola-rs/parquet-format) |
-| `polars-plan` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-row` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-schema` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-sql` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-stream` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-time` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
-| `polars-utils` | `0.51.0` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-plan` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-row` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-schema` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-sql` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-stream` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-time` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
+| `polars-utils` | `0.55.2` | MIT | [source](https://github.com/pola-rs/polars) |
 | `potential_utf` | `0.1.6` | Unicode-3.0 | [source](https://github.com/unicode-org/icu4x) |
 | `ppv-lite86` | `0.2.21` | MIT OR Apache-2.0 | [source](https://github.com/cryptocorrosion/cryptocorrosion) |
 | `proc-macro2` | `1.0.107` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/proc-macro2) |
 | `proptest` | `1.11.0` | MIT OR Apache-2.0 | [source](https://github.com/proptest-rs/proptest) |
 | `psm` | `0.1.32` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/stacker/) |
 | `quick-error` | `1.2.3` | MIT/Apache-2.0 | [source](http://github.com/tailhook/quick-error) |
-| `quick-xml` | `0.38.4` | MIT | [source](https://github.com/tafia/quick-xml) |
+| `quick-xml` | `0.39.4` | MIT | [source](https://github.com/tafia/quick-xml) |
 | `quinn` | `0.11.11` | MIT OR Apache-2.0 | [source](https://github.com/quinn-rs/quinn) |
 | `quinn-proto` | `0.11.17` | MIT OR Apache-2.0 | [source](https://github.com/quinn-rs/quinn) |
 | `quinn-udp` | `0.5.15` | MIT OR Apache-2.0 | [source](https://github.com/quinn-rs/quinn) |
 | `quote` | `1.0.47` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/quote) |
+| `r-efi` | `5.3.0` | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [source](https://github.com/r-efi/r-efi) |
+| `r-efi` | `6.0.0` | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [source](https://github.com/r-efi/r-efi) |
 | `rand` | `0.10.2` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand) |
 | `rand` | `0.9.5` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand) |
 | `rand_chacha` | `0.9.0` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand) |
 | `rand_core` | `0.10.1` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand_core) |
 | `rand_core` | `0.9.5` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand) |
-| `rand_distr` | `0.5.1` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand_distr) |
+| `rand_distr` | `0.6.0` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rand_distr) |
 | `rand_pcg` | `0.10.2` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rngs) |
 | `rand_xorshift` | `0.4.0` | MIT OR Apache-2.0 | [source](https://github.com/rust-random/rngs) |
 | `raw-cpuid` | `11.6.0` | MIT | [source](https://github.com/gz/rust-cpuid) |
@@ -214,8 +228,6 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `recursive` | `0.1.1` | MIT | [source](https://github.com/orlp/recursive) |
 | `recursive-proc-macro-impl` | `0.1.1` | MIT | [source](https://github.com/orlp/recursive) |
 | `redox_syscall` | `0.5.18` | MIT | [source](https://gitlab.redox-os.org/redox-os/syscall) |
-| `r-efi` | `5.3.0` | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [source](https://github.com/r-efi/r-efi) |
-| `r-efi` | `6.0.0` | MIT OR Apache-2.0 OR LGPL-2.1-or-later | [source](https://github.com/r-efi/r-efi) |
 | `regex` | `1.13.1` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/regex) |
 | `regex-automata` | `0.4.18` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/regex) |
 | `regex-syntax` | `0.8.11` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/regex) |
@@ -243,20 +255,20 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `serde_json` | `1.0.151` | MIT OR Apache-2.0 | [source](https://github.com/serde-rs/json) |
 | `serde_stacker` | `0.1.14` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/serde-stacker) |
 | `serde_urlencoded` | `0.7.1` | MIT/Apache-2.0 | [source](https://github.com/nox/serde_urlencoded) |
-| `sha2` | `0.10.9` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/hashes) |
+| `sha2` | `0.11.1` | MIT OR Apache-2.0 | [source](https://github.com/RustCrypto/hashes) |
 | `shlex` | `2.0.1` | MIT OR Apache-2.0 | [source](https://github.com/comex/rust-shlex) |
-| `signal-hook` | `0.3.18` | Apache-2.0/MIT | [source](https://github.com/vorner/signal-hook) |
+| `signal-hook` | `0.4.6` | MIT OR Apache-2.0 | [source](https://github.com/vorner/signal-hook) |
 | `signal-hook-registry` | `1.4.8` | MIT OR Apache-2.0 | [source](https://github.com/vorner/signal-hook) |
 | `simd-adler32` | `0.3.10` | MIT | [source](https://github.com/mcountryman/simd-adler32) |
 | `simdutf8` | `0.1.5` | MIT OR Apache-2.0 | [source](https://github.com/rusticstuff/simdutf8) |
 | `siphasher` | `1.0.3` | MIT/Apache-2.0 | [source](https://github.com/jedisct1/rust-siphash) |
-| `skiplist` | `0.6.0` | MIT | [source](https://github.com/JP-Ellis/rust-skiplist/) |
 | `slab` | `0.4.12` | MIT | [source](https://github.com/tokio-rs/slab) |
 | `slotmap` | `1.1.1` | Zlib | [source](https://github.com/orlp/slotmap) |
 | `smallvec` | `1.15.2` | MIT OR Apache-2.0 | [source](https://github.com/servo/rust-smallvec) |
 | `snap` | `1.1.2` | BSD-3-Clause | [source](https://github.com/BurntSushi/rust-snappy) |
 | `socket2` | `0.6.5` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/socket2) |
-| `sqlparser` | `0.53.0` | Apache-2.0 | [source](https://github.com/apache/datafusion-sqlparser-rs) |
+| `sqlparser` | `0.62.0` | Apache-2.0 | [source](https://github.com/apache/datafusion-sqlparser-rs) |
+| `sqlparser_derive` | `0.5.0` | Apache-2.0 | [source](https://github.com/sqlparser-rs/sqlparser-rs) |
 | `stable_deref_trait` | `1.2.1` | MIT OR Apache-2.0 | [source](https://github.com/storyyeller/stable_deref_trait) |
 | `stacker` | `0.1.25` | MIT OR Apache-2.0 | [source](https://github.com/rust-lang/stacker) |
 | `static_assertions` | `1.1.0` | MIT OR Apache-2.0 | [source](https://github.com/nvzqz/static-assertions-rs) |
@@ -264,15 +276,17 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `streaming-iterator` | `0.1.9` | MIT OR Apache-2.0 | [source](https://github.com/sfackler/streaming-iterator) |
 | `strength_reduce` | `0.2.4` | MIT OR Apache-2.0 | [source](http://github.com/ejmahler/strength_reduce) |
 | `strsim` | `0.11.1` | MIT | [source](https://github.com/rapidfuzz/strsim-rs) |
-| `strum_macros` | `0.27.2` | MIT | [source](https://github.com/Peternator7/strum) |
+| `strum_macros` | `0.28.0` | MIT | [source](https://github.com/Peternator7/strum) |
 | `subtle` | `2.6.1` | BSD-3-Clause | [source](https://github.com/dalek-cryptography/subtle) |
 | `syn` | `2.0.119` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/syn) |
 | `syn` | `3.0.4` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/syn) |
 | `sync_wrapper` | `1.0.2` | Apache-2.0 | [source](https://github.com/Actyx/sync_wrapper) |
 | `synstructure` | `0.13.2` | MIT | [source](https://github.com/mystor/synstructure) |
+| `sysinfo` | `0.39.6` | MIT | [source](https://github.com/GuillaumeGomez/sysinfo) |
 | `tempfile` | `3.27.0` | MIT OR Apache-2.0 | [source](https://github.com/Stebalien/tempfile) |
 | `thiserror` | `2.0.20` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/thiserror) |
 | `thiserror-impl` | `2.0.20` | MIT OR Apache-2.0 | [source](https://github.com/dtolnay/thiserror) |
+| `thread_local` | `1.1.10` | MIT OR Apache-2.0 | [source](https://github.com/Amanieu/thread_local-rs) |
 | `tinystr` | `0.8.4` | Unicode-3.0 | [source](https://github.com/unicode-org/icu4x) |
 | `tinyvec` | `1.12.0` | Zlib OR Apache-2.0 OR MIT | [source](https://github.com/Lokathor/tinyvec) |
 | `tinyvec_macros` | `0.1.1` | MIT OR Apache-2.0 OR Zlib | [source](https://github.com/Soveu/tinyvec_macros) |
@@ -320,6 +334,20 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `winapi-i686-pc-windows-gnu` | `0.4.0` | MIT/Apache-2.0 | [source](https://github.com/retep998/winapi-rs) |
 | `winapi-util` | `0.1.11` | Unlicense OR MIT | [source](https://github.com/BurntSushi/winapi-util) |
 | `winapi-x86_64-pc-windows-gnu` | `0.4.0` | MIT/Apache-2.0 | [source](https://github.com/retep998/winapi-rs) |
+| `windows` | `0.62.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-collections` | `0.3.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-core` | `0.62.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-future` | `0.3.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-implement` | `0.60.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-interface` | `0.59.3` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-link` | `0.2.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-numerics` | `0.3.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-result` | `0.4.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-strings` | `0.5.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-sys` | `0.52.0` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-sys` | `0.61.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-targets` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
+| `windows-threading` | `0.2.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
 | `windows_aarch64_gnullvm` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
 | `windows_aarch64_msvc` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
 | `windows_i686_gnu` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
@@ -328,16 +356,6 @@ Publishing a compiled binary may require bundling the corresponding copyright no
 | `windows_x86_64_gnu` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
 | `windows_x86_64_gnullvm` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
 | `windows_x86_64_msvc` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-core` | `0.62.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-implement` | `0.60.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-interface` | `0.59.3` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-link` | `0.2.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-result` | `0.4.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-strings` | `0.5.1` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-sys` | `0.52.0` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-sys` | `0.59.0` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-sys` | `0.61.2` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
-| `windows-targets` | `0.52.6` | MIT OR Apache-2.0 | [source](https://github.com/microsoft/windows-rs) |
 | `wit-bindgen` | `0.57.1` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | [source](https://github.com/bytecodealliance/wit-bindgen) |
 | `writeable` | `0.6.4` | Unicode-3.0 | [source](https://github.com/unicode-org/icu4x) |
 | `xxhash-rust` | `0.8.18` | BSL-1.0 | [source](https://github.com/DoumanAsh/xxhash-rust) |

@@ -592,13 +592,14 @@ impl NarrowSparseBatch {
     }
 
     fn build(self) -> Result<DataFrame> {
+        let height = self.timestamps.len();
         let mut columns = Vec::with_capacity(self.signals.len() + 2);
         columns.push(Series::new("timestamp".into(), self.timestamps).into());
         columns.push(Series::new("source_sequence".into(), self.source_sequences).into());
         for (signal, values) in self.signals.iter().zip(self.columns) {
             columns.push(build_series(signal, values)?.into());
         }
-        Ok(DataFrame::new(columns)?)
+        Ok(DataFrame::new(height, columns)?)
     }
 }
 
@@ -853,12 +854,13 @@ impl SparseBatch {
     }
 
     fn build(self) -> Result<DataFrame> {
+        let height = self.timestamps.len();
         let mut columns = Vec::with_capacity(self.signals.len() + 1);
         columns.push(Series::new("timestamp".into(), self.timestamps).into());
         for (signal, values) in self.signals.iter().zip(self.columns) {
             columns.push(build_series(signal, values)?.into());
         }
-        Ok(DataFrame::new(columns)?)
+        Ok(DataFrame::new(height, columns)?)
     }
 }
 
@@ -1200,7 +1202,7 @@ mod tests {
     fn selected_projection_is_narrow_and_validated() {
         let data = controlled_two_double_file();
         let selected = HootParser::from_bytes_selected(data.clone(), &["x"]).unwrap();
-        assert_eq!(selected.get_column_names_str(), ["timestamp", "x"]);
+        assert_eq!(selected.get_column_names(), ["timestamp", "x"]);
         assert_eq!(selected.height(), 2);
 
         let input = tempfile::NamedTempFile::new().unwrap();

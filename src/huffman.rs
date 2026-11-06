@@ -478,8 +478,7 @@ pub(crate) fn terminate_prefix(input: &[u8], prefix_bits: u64) -> Result<Vec<u8>
     }
 
     let (code, length) = CODEBOOK[usize::from(END_OF_STREAM)];
-    let mut position = prefix_bits;
-    for shift in (0..length).rev() {
+    for (position, shift) in (prefix_bits..).zip((0..length).rev()) {
         let byte_index = usize::try_from(position / 8)
             .map_err(|_| HootError::InvalidArgument("repaired stream is too large".to_owned()))?;
         if byte_index == output.len() {
@@ -487,7 +486,6 @@ pub(crate) fn terminate_prefix(input: &[u8], prefix_bits: u64) -> Result<Vec<u8>
         }
         let bit = ((code >> shift) & 1) as u8;
         output[byte_index] |= bit << (position % 8);
-        position += 1;
     }
     Ok(output)
 }
