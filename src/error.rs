@@ -9,6 +9,7 @@ pub enum HootError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[cfg(feature = "polars")]
     #[error("Polars error: {0}")]
     Polars(#[from] polars::error::PolarsError),
 

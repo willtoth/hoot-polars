@@ -6,6 +6,7 @@ pub mod framing;
 pub mod header;
 mod huffman;
 pub mod model;
+#[cfg(feature = "polars")]
 mod polars_adapter;
 mod repair;
 mod semantic;
@@ -19,6 +20,7 @@ pub use model::{
     HootSchema, PhoenixDeviceInfo, PhoenixTransport, SchemaReport, SignalInfo, SignalSource,
     SignalSupport, SignalType, SignalUpdate, SignalValue, UnsupportedFrameInfo,
 };
+#[cfg(feature = "polars")]
 pub use polars_adapter::{HootParser, NarrowBatch, PreparedHoot, PreparedProjection, infer_schema};
 pub use repair::{TailRepair, TailRepairReport, canonicalize_tail};
 
@@ -119,6 +121,7 @@ impl<'a> HootReader<'a> {
         semantic::UpdateIter::new(self.inline_frames(), schema)
     }
 
+    #[cfg(any(feature = "polars", test))]
     pub(crate) fn decoded_updates_selected<'b>(
         &'b self,
         schema: &'b HootSchema,

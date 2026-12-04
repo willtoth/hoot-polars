@@ -15,6 +15,10 @@ trademarks of their respective owners.
 
 ## Library
 
+For raw frames, schemas, and typed updates through `HootReader`, set
+`default-features = false` on the Cargo dependency. The default `polars`
+feature enables DataFrame and Parquet support and the CLI.
+
 ```rust,no_run
 use hoot_polars::HootParser;
 

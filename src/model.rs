@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(feature = "polars")]
 use polars::prelude::{DataType, Field, Schema};
 use serde::Serialize;
 
@@ -40,6 +41,7 @@ impl SignalType {
         .to_owned()
     }
 
+    #[cfg(feature = "polars")]
     pub fn polars_type(self) -> Option<DataType> {
         match self {
             // Raw columns are exposed as lossy UTF-8 strings. The neutral
@@ -184,6 +186,7 @@ impl HootSchema {
         self.signals.is_empty()
     }
 
+    #[cfg(feature = "polars")]
     pub fn to_polars_schema(&self) -> Schema {
         let mut fields = Vec::with_capacity(self.signals.len() + 1);
         fields.push(Field::new("timestamp".into(), DataType::Int64));

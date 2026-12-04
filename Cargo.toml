@@ -20,18 +20,38 @@ include = [
     "THIRD_PARTY_NOTICES.md",
 ]
 
+[features]
+default = ["polars"]
+polars = [
+    "dep:polars", "dep:polars-core", "dep:polars-arrow", "dep:polars-parquet",
+    "dep:clap", "dep:hex", "dep:memmap2", "dep:tempfile",
+]
+
+[[bin]]
+name = "hoot-polars"
+required-features = ["polars"]
+
+[[test]]
+name = "external_input"
+required-features = ["polars"]
+
+[[test]]
+name = "synthetic_fixture"
+required-features = ["polars"]
+
 [dependencies]
-clap = { version = "4.5", features = ["derive", "env"] }
-hex = "0.4"
-memmap2 = "0.9"
-polars = { version = "0.55.2", features = ["parquet"] }
-polars-core = { version = "0.55.2", default-features = false }
-polars-arrow = { version = "0.55.2", default-features = false }
-polars-parquet = { version = "0.55.2", default-features = false }
+clap = { version = "4.5", features = ["derive", "env"], optional = true }
+hex = { version = "0.4", optional = true }
+memmap2 = { version = "0.9", optional = true }
+polars = { version = "0.55.2", features = ["parquet"], optional = true }
+polars-core = { version = "0.55.2", default-features = false, optional = true }
+polars-arrow = { version = "0.55.2", default-features = false, optional = true }
+polars-parquet = { version = "0.55.2", default-features = false, optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-tempfile = "3.20"
+tempfile = { version = "3.20", optional = true }
 
 [dev-dependencies]
+hex = "0.4"
 proptest = "1.7"
