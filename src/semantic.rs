@@ -5,14 +5,22 @@ use crate::error::{HootError, Result};
 use crate::framing::{InlineFrame as RawFrame, InlineFrameIter as FrameIter};
 use crate::header::HootHeader;
 use crate::model::{
-    DecodedUpdate, FrameKey, HootSchema, SchemaReport, SignalInfo, SignalSource, SignalSupport,
-    SignalType, SignalUpdate, SignalValue, UnsupportedFrameInfo,
+    DecodedUpdate, FrameKey, HootSchema, SchemaReport, SignalInfo, SignalSource, SignalStats,
+    SignalSupport, SignalType, SignalUpdate, SignalValue, UnsupportedFrameInfo,
 };
 
 const CUSTOM_CLASS: u8 = 7;
 const CUSTOM_DATA: u8 = 0;
 const CUSTOM_NAME: u8 = 1;
 const CUSTOM_UNITS: u8 = 2;
+
+/// Per-key observations from the schema pass.
+struct ObservedKey {
+    info: UnsupportedFrameInfo,
+    stats: SignalStats,
+    /// Timestamp of the first occurrence in file order.
+    first_timestamp_us: i64,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct CustomHeader {
@@ -25,7 +33,8 @@ struct CustomHeader {
 pub(crate) fn infer_schema(header: &HootHeader, mut frames: FrameIter<'_>) -> Result<SchemaReport> {
     let mut schema = HootSchema::new();
     let mut discovery = catalog::CatalogDiscovery::default();
-    let mut observed = BTreeMap::<FrameKey, UnsupportedFrameInfo>::new();
+    let mut observed = BTreeMap::<FrameKey, ObservedKey>::new();
+    let mut custom_stats = BTreeMap::<u32, SignalStats>::new();
     let mut raw_frames = 0_u64;
     let mut custom_frames = 0_u64;
     let mut min_timestamp_us = None;
@@ -41,6 +50,10 @@ pub(crate) fn infer_schema(header: &HootHeader, mut frames: FrameIter<'_>) -> Re
             custom_frames += 1;
             if let Some(custom) = parse_known_custom_header(&frame)? {
                 if custom.subtype == CUSTOM_DATA {
+                    custom_stats
+                        .entry(custom.raw_id)
+                        .or_insert_with(|| SignalStats::new(frame.timestamp_us))
+                        .observe(frame.timestamp_us);
                     observe_timestamp_order(
                         frame.timestamp_us,
                         &mut min_timestamp_us,
@@ -68,17 +81,18 @@ pub(crate) fn infer_schema(header: &HootHeader, mut frames: FrameIter<'_>) -> Re
     catalog::apply_selection(&mut schema, discovery.finish());
     let mut unsupported = Vec::new();
     let mut catalog_frames = Vec::new();
-    for (key, info) in observed {
+    for (key, observed) in observed {
         if let Some(kind) = catalog::classify_key(key, &schema) {
-            catalog_frames.push((info.first_decoded_offset, kind));
+            catalog_frames.push((observed.info.first_decoded_offset, kind, observed));
         } else {
-            unsupported.push(info);
+            unsupported.push(observed.info);
         }
     }
-    catalog_frames.sort_by_key(|(first_decoded_offset, _)| *first_decoded_offset);
-    for (first_decoded_offset, kind) in catalog_frames {
-        catalog::add_schema(header, first_decoded_offset, kind, &mut schema);
+    catalog_frames.sort_by_key(|(first_decoded_offset, _, _)| *first_decoded_offset);
+    for (first_decoded_offset, kind, _) in &catalog_frames {
+        catalog::add_schema(header, *first_decoded_offset, *kind, &mut schema);
     }
+    let signal_stats = signal_stats(&schema, &catalog_frames, custom_stats);
 
     Ok(SchemaReport {
         schema,
@@ -90,7 +104,46 @@ pub(crate) fn infer_schema(header: &HootHeader, mut frames: FrameIter<'_>) -> Re
         max_out_of_order_us,
         unsupported_frames: unsupported,
         recovered_tail,
+        signal_stats,
     })
+}
+
+/// Expand per-frame-key observations into per-signal update statistics,
+/// following the same emission rules as `DecodedUpdateIter`: every frame of a
+/// catalog key emits each signal of its groups plus the device timestamp, each
+/// device emits one reset count at its first frame, and each custom data frame
+/// emits one update.
+fn signal_stats(
+    schema: &HootSchema,
+    catalog_frames: &[(u64, catalog::CatalogFrame, ObservedKey)],
+    custom_stats: BTreeMap<u32, SignalStats>,
+) -> BTreeMap<u32, SignalStats> {
+    let mut stats = BTreeMap::<u32, SignalStats>::new();
+    let mut merge = |raw_id: u32, observed: &SignalStats| {
+        if schema.get(raw_id).is_some() {
+            stats
+                .entry(raw_id)
+                .and_modify(|existing| existing.merge(observed))
+                .or_insert(*observed);
+        }
+    };
+    // catalog_frames is sorted by first decoded offset, so the first entry
+    // seen for a device holds that device's first frame in file order.
+    let mut reset_seen = HashSet::new();
+    for (_, kind, observed) in catalog_frames {
+        for raw_id in catalog::frame_signal_ids(*kind) {
+            merge(raw_id, &observed.stats);
+        }
+        if reset_seen.insert(kind.device_id()) {
+            let mut reset = SignalStats::new(observed.first_timestamp_us);
+            reset.observe(observed.first_timestamp_us);
+            merge(catalog::reset_signal_id(kind.device_id()), &reset);
+        }
+    }
+    for (raw_id, observed) in &custom_stats {
+        merge(*raw_id, observed);
+    }
+    stats
 }
 
 fn observe_timestamp_order(
@@ -113,26 +166,28 @@ fn observe_timestamp_order(
     }
 }
 
-fn observe_physical_frame(
-    observed: &mut BTreeMap<FrameKey, UnsupportedFrameInfo>,
-    frame: &RawFrame,
-) {
+fn observe_physical_frame(observed: &mut BTreeMap<FrameKey, ObservedKey>, frame: &RawFrame) {
     let key = FrameKey {
         arbitration_id: frame.arbitration_id,
         record_class: frame.record_class,
         payload_len: frame.payload.len(),
     };
-    let info = observed.entry(key).or_insert_with(|| UnsupportedFrameInfo {
-        arbitration_id: frame.arbitration_id,
-        record_class: frame.record_class,
-        payload_len: frame.payload.len(),
-        count: 0,
-        first_decoded_offset: frame.decoded_offset,
-        first_compressed_byte_offset: frame.compressed_byte_offset,
-        first_payload: frame.payload.to_vec(),
-        first_payload_delta: frame.payload_delta.to_vec(),
+    let entry = observed.entry(key).or_insert_with(|| ObservedKey {
+        info: UnsupportedFrameInfo {
+            arbitration_id: frame.arbitration_id,
+            record_class: frame.record_class,
+            payload_len: frame.payload.len(),
+            count: 0,
+            first_decoded_offset: frame.decoded_offset,
+            first_compressed_byte_offset: frame.compressed_byte_offset,
+            first_payload: frame.payload.to_vec(),
+            first_payload_delta: frame.payload_delta.to_vec(),
+        },
+        stats: SignalStats::new(frame.timestamp_us),
+        first_timestamp_us: frame.timestamp_us,
     });
-    info.count += 1;
+    entry.info.count += 1;
+    entry.stats.observe(frame.timestamp_us);
 }
 
 fn apply_custom_definition(
@@ -779,9 +834,11 @@ mod tests {
 
         let mut observed = BTreeMap::new();
         observe_physical_frame(&mut observed, &frame);
-        let info = observed.values().next().unwrap();
-        assert_eq!(info.record_class, CUSTOM_CLASS);
-        assert_eq!(info.count, 1);
+        let observed = observed.values().next().unwrap();
+        assert_eq!(observed.info.record_class, CUSTOM_CLASS);
+        assert_eq!(observed.info.count, 1);
+        assert_eq!(observed.stats.count, 1);
+        assert_eq!(observed.first_timestamp_us, frame.timestamp_us);
     }
 
     #[test]

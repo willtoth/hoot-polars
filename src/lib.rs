@@ -18,7 +18,7 @@ pub use framing::{FrameIter, RawFrame, TailPolicy, TailRecovery};
 pub use header::{COMPLIANCY_OFFSET, HootHeader, SUPPORTED_COMPLIANCY};
 pub use model::{
     HootSchema, PhoenixDeviceInfo, PhoenixTransport, SchemaReport, SignalInfo, SignalSource,
-    SignalSupport, SignalType, SignalUpdate, SignalValue, UnsupportedFrameInfo,
+    SignalStats, SignalSupport, SignalType, SignalUpdate, SignalValue, UnsupportedFrameInfo,
 };
 #[cfg(feature = "polars")]
 pub use polars_adapter::{HootParser, NarrowBatch, PreparedHoot, PreparedProjection, infer_schema};
@@ -190,6 +190,41 @@ mod tests {
                 .decoded_updates_selected(&schema, &std::collections::HashSet::new())
                 .next()
                 .is_none()
+        );
+    }
+
+    /// Recount `signal_stats` the slow way, from a full update traversal.
+    pub(crate) fn stats_from_updates(
+        reader: &HootReader<'_>,
+        schema: &HootSchema,
+    ) -> std::collections::BTreeMap<u32, SignalStats> {
+        let mut stats = std::collections::BTreeMap::<u32, SignalStats>::new();
+        for update in reader.updates(schema) {
+            let update = update.unwrap();
+            stats
+                .entry(update.raw_id)
+                .or_insert_with(|| SignalStats::new(update.timestamp_us))
+                .observe(update.timestamp_us);
+        }
+        stats
+    }
+
+    #[test]
+    fn signal_stats_match_a_full_update_traversal() {
+        let data = include_bytes!("../tests/fixtures/synthetic-two-double.hoot");
+        let reader = HootReader::with_options(
+            data,
+            DecodeOptions {
+                tail_policy: TailPolicy::Lenient,
+                ..DecodeOptions::default()
+            },
+        )
+        .unwrap();
+        let report = reader.infer_schema().unwrap();
+        assert!(!report.signal_stats.is_empty());
+        assert_eq!(
+            report.signal_stats,
+            stats_from_updates(&reader, &report.schema)
         );
     }
 

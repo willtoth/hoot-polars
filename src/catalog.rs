@@ -726,20 +726,7 @@ impl CatalogDecoder {
             });
         }
 
-        let groups: &[(FrameGroup, usize)] = match kind.group {
-            FrameGroup::FdBundle => &[
-                (FrameGroup::MotorOutput, 0),
-                (FrameGroup::SupplyTemp, 8),
-                (FrameGroup::Rotor, 16),
-                (FrameGroup::Motion, 24),
-                (FrameGroup::PidState, 32),
-                (FrameGroup::PidRefError, 40),
-                (FrameGroup::PidOutput, 48),
-                (FrameGroup::PidSlope, 56),
-            ],
-            group => &[(group, 0)],
-        };
-        for (group, offset) in groups {
+        for (group, offset) in frame_groups(kind.group) {
             let available = frame.payload.len() - *offset;
             let width = available.min(8);
             let mut bytes = [0_u8; 8];
@@ -783,6 +770,49 @@ impl CatalogDecoder {
         }
         Ok(())
     }
+}
+
+/// Signal groups carried by one physical frame, with their payload offsets.
+fn frame_groups(group: FrameGroup) -> &'static [(FrameGroup, usize)] {
+    match group {
+        FrameGroup::FdBundle => &[
+            (FrameGroup::MotorOutput, 0),
+            (FrameGroup::SupplyTemp, 8),
+            (FrameGroup::Rotor, 16),
+            (FrameGroup::Motion, 24),
+            (FrameGroup::PidState, 32),
+            (FrameGroup::PidRefError, 40),
+            (FrameGroup::PidOutput, 48),
+            (FrameGroup::PidSlope, 56),
+        ],
+        FrameGroup::MotorOutput => &[(FrameGroup::MotorOutput, 0)],
+        FrameGroup::SupplyTemp => &[(FrameGroup::SupplyTemp, 0)],
+        FrameGroup::Rotor => &[(FrameGroup::Rotor, 0)],
+        FrameGroup::Motion => &[(FrameGroup::Motion, 0)],
+        FrameGroup::PidState => &[(FrameGroup::PidState, 0)],
+        FrameGroup::PidRefError => &[(FrameGroup::PidRefError, 0)],
+        FrameGroup::PidOutput => &[(FrameGroup::PidOutput, 0)],
+        FrameGroup::PidSlope => &[(FrameGroup::PidSlope, 0)],
+        FrameGroup::MotorConstants => &[(FrameGroup::MotorConstants, 0)],
+        FrameGroup::Faults => &[(FrameGroup::Faults, 0)],
+        FrameGroup::Version => &[(FrameGroup::Version, 0)],
+    }
+}
+
+/// Raw ids of every update one frame of `kind` produces, excluding the
+/// once-per-device reset count. Mirrors `decode_frame_selected_into`.
+pub(crate) fn frame_signal_ids(kind: CatalogFrame) -> impl Iterator<Item = u32> {
+    let device_id = kind.device_id;
+    frame_groups(kind.group)
+        .iter()
+        .flat_map(|(group, _)| definitions(*group).iter().copied().flatten())
+        .map(move |definition| phoenix_raw_id(definition.spn, device_id))
+        .chain(std::iter::once(timestamp_raw_id(device_id)))
+}
+
+/// Raw id of the reset-count update emitted at a device's first frame.
+pub(crate) fn reset_signal_id(device_id: u8) -> u32 {
+    reset_count_raw_id(device_id)
 }
 
 pub(crate) fn reset_update(frame: &RawFrame, device_id: u8) -> DecodedUpdate {
@@ -1465,6 +1495,40 @@ mod tests {
             &DecodedValue::Float64(1.0)
         );
     }
+    #[test]
+    fn frame_signal_ids_match_decoded_updates_for_every_group() {
+        let groups = [
+            (FrameGroup::FdBundle, TALON_FD_BUNDLE_BASE, 64),
+            (FrameGroup::MotorOutput, TALON_MOTOR_OUTPUT_BASE, 8),
+            (FrameGroup::SupplyTemp, TALON_SUPPLY_TEMP_BASE, 8),
+            (FrameGroup::Rotor, TALON_ROTOR_BASE, 8),
+            (FrameGroup::Motion, TALON_MOTION_BASE, 8),
+            (FrameGroup::PidState, TALON_PID_STATE_BASE, 8),
+            (FrameGroup::PidRefError, TALON_PID_REF_ERROR_BASE, 8),
+            (FrameGroup::PidOutput, TALON_PID_OUTPUT_BASE, 8),
+            (FrameGroup::PidSlope, TALON_PID_SLOPE_BASE, 8),
+            (FrameGroup::MotorConstants, TALON_MOTOR_CONSTANTS_BASE, 8),
+            (FrameGroup::Faults, TALON_FAULTS_BASE, 8),
+            (FrameGroup::Version, TALON_VERSION_BASE, 6),
+        ];
+        for (group, base, len) in groups {
+            let kind = CatalogFrame {
+                group,
+                device_id: 7,
+                firmware_full: 0x1a02_0000,
+                is_pro_licensed: true,
+            };
+            let mut updates = std::collections::VecDeque::new();
+            CatalogDecoder::default()
+                .decode_frame_into(&frame(base | 7, 3, &"00".repeat(len)), kind, &mut updates)
+                .unwrap();
+            let decoded: Vec<u32> = updates.iter().map(|update| update.raw_id).collect();
+            let predicted: Vec<u32> = frame_signal_ids(kind).collect();
+            assert_eq!(decoded, predicted, "{group:?}");
+        }
+        assert_ne!(reset_signal_id(7), timestamp_raw_id(7));
+    }
+
     #[test]
     fn unselected_fd_response_still_populates_standalone_cache() {
         let kind = CatalogFrame {

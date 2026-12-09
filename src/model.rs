@@ -309,6 +309,40 @@ pub struct UnsupportedFrameInfo {
     pub first_payload_delta: Vec<u8>,
 }
 
+/// Update statistics for one signal, derived from the schema pass without
+/// decoding values.
+///
+/// `count` is the number of updates [`crate::HootReader::updates`] yields for
+/// the signal. Timestamps are the minimum and maximum over those updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SignalStats {
+    pub count: u64,
+    pub first_timestamp_us: i64,
+    pub last_timestamp_us: i64,
+}
+
+impl SignalStats {
+    pub(crate) fn new(timestamp_us: i64) -> Self {
+        Self {
+            count: 0,
+            first_timestamp_us: timestamp_us,
+            last_timestamp_us: timestamp_us,
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: &SignalStats) {
+        self.count += other.count;
+        self.first_timestamp_us = self.first_timestamp_us.min(other.first_timestamp_us);
+        self.last_timestamp_us = self.last_timestamp_us.max(other.last_timestamp_us);
+    }
+
+    pub(crate) fn observe(&mut self, timestamp_us: i64) {
+        self.count += 1;
+        self.first_timestamp_us = self.first_timestamp_us.min(timestamp_us);
+        self.last_timestamp_us = self.last_timestamp_us.max(timestamp_us);
+    }
+}
+
 /// Results of the schema/framing pass, including unsupported data rather than
 /// silently dropping it.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -326,4 +360,7 @@ pub struct SchemaReport {
     pub max_out_of_order_us: u64,
     pub unsupported_frames: Vec<UnsupportedFrameInfo>,
     pub recovered_tail: Option<crate::framing::TailRecovery>,
+    /// Per-signal update statistics keyed by `SignalInfo::raw_id`. Signals
+    /// that never update are absent.
+    pub signal_stats: BTreeMap<u32, SignalStats>,
 }
